@@ -12,3 +12,6 @@ models_store/
 mlruns/
 .pytest_cache/
 *.egg-info/
+data/corpus/
+.venv-airflow/
+airflow_home/

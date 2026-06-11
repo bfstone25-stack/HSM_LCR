@@ -40,31 +40,57 @@ SEED = 42
 
 # ── Data ──────────────────────────────────────────────────────────────────────
 
-def build_pairs(file_path: str) -> tuple[list, list, list[str]]:
-    """Build (sentence, parent-paragraph) positive pairs from a document.
-
-    Returns (train_pairs, eval_pairs, paragraph_texts) where each pair is
-    (sentence_text, paragraph_text) and eval pairs are held out for the
-    retrieval-accuracy metric.
-    """
-    text = Path(file_path).read_text(encoding="utf-8")
-    segments = segment_document("train-doc", text)
-
+def _pairs_from_text(doc_id: str, text: str) -> tuple[list, dict]:
+    segments = segment_document(doc_id, text)
     para_text = {p["paragraph_id"]: p["text"] for p in segments["paragraphs"]}
     pairs = [
         (s["text"], para_text[s["paragraph_id"]])
         for s in segments["sentences"]
         if s["paragraph_id"] in para_text and len(s["text"].split()) >= 4
     ]
+    return pairs, para_text
 
-    rng = random.Random(SEED)
+
+def build_pairs(
+    file_path: str,
+    corpus_dir: str | None = None,
+    sample_files: int = 5,
+    seed: int = SEED,
+) -> tuple[list, list, list[str]]:
+    """Build (sentence, parent-paragraph) positive pairs.
+
+    Single-file mode: all pairs from `file_path`.
+    Corpus mode: randomly sample `sample_files` documents from `corpus_dir`
+    (production corpora are large — each daily run trains on a slice).
+
+    Returns (train_pairs, eval_pairs, paragraph_texts); eval pairs are
+    held out for the retrieval-accuracy metric.
+    """
+    rng = random.Random(seed)
+    pairs: list = []
+    all_paras: dict = {}
+
+    if corpus_dir:
+        files = sorted(Path(corpus_dir).glob("*.txt"))
+        if not files:
+            raise FileNotFoundError(f"No .txt files in {corpus_dir}")
+        chosen = rng.sample(files, min(sample_files, len(files)))
+        logger.info("Corpus mode: sampled %d/%d files from %s",
+                    len(chosen), len(files), corpus_dir)
+        for f in chosen:
+            p, paras = _pairs_from_text(f.stem, f.read_text(encoding="utf-8"))
+            pairs.extend(p)
+            all_paras.update(paras)
+    else:
+        pairs, all_paras = _pairs_from_text("train-doc", Path(file_path).read_text(encoding="utf-8"))
+
     rng.shuffle(pairs)
     n_eval = max(4, len(pairs) // 5)  # hold out ~20%
     eval_pairs, train_pairs = pairs[:n_eval], pairs[n_eval:]
 
     logger.info("Pairs: %d train / %d eval (%d paragraphs)",
-                len(train_pairs), len(eval_pairs), len(para_text))
-    return train_pairs, eval_pairs, list(para_text.values())
+                len(train_pairs), len(eval_pairs), len(all_paras))
+    return train_pairs, eval_pairs, list(all_paras.values())
 
 
 # ── Evaluation ────────────────────────────────────────────────────────────────
@@ -87,7 +113,25 @@ def retrieval_accuracy(model, eval_pairs: list, paragraph_texts: list[str]) -> f
 
 # ── Training ──────────────────────────────────────────────────────────────────
 
-def train(file_path: str, epochs: int, batch_size: int, lr: float) -> None:
+def resolve_base_model(incremental: bool) -> str:
+    """Incremental runs continue from the last fine-tuned checkpoint."""
+    out_dir = Path(settings.FINETUNED_MODEL_DIR)
+    if incremental and (out_dir / "config.json").exists():
+        logger.info("Incremental mode: resuming from %s", out_dir)
+        return str(out_dir)
+    return settings.EMBEDDING_MODEL_NAME
+
+
+def train(
+    file_path: str,
+    epochs: int,
+    batch_size: int,
+    lr: float,
+    corpus_dir: str | None = None,
+    sample_files: int = 5,
+    incremental: bool = False,
+    seed: int = SEED,
+) -> None:
     # torch must initialize before any gRPC client (same macOS constraint
     # as ingest.py) — training imports no gRPC, but keep torch first anyway.
     import torch
@@ -100,7 +144,10 @@ def train(file_path: str, epochs: int, batch_size: int, lr: float) -> None:
     random.seed(SEED)
     np.random.seed(SEED)
 
-    train_pairs, eval_pairs, paragraph_texts = build_pairs(file_path)
+    train_pairs, eval_pairs, paragraph_texts = build_pairs(
+        file_path, corpus_dir=corpus_dir, sample_files=sample_files, seed=seed
+    )
+    base_model = resolve_base_model(incremental)
     if len(train_pairs) < batch_size:
         batch_size = max(2, len(train_pairs))
         logger.warning("Small corpus — reduced batch_size to %d", batch_size)
@@ -111,18 +158,21 @@ def train(file_path: str, epochs: int, batch_size: int, lr: float) -> None:
     with mlflow.start_run() as run:
         logger.info("MLflow run: %s", run.info.run_id)
         mlflow.log_params({
-            "base_model": settings.EMBEDDING_MODEL_NAME,
+            "base_model": base_model,
+            "incremental": incremental,
             "loss": "MultipleNegativesRankingLoss",
             "epochs": epochs,
             "batch_size": batch_size,
             "learning_rate": lr,
             "train_pairs": len(train_pairs),
             "eval_pairs": len(eval_pairs),
-            "corpus": Path(file_path).name,
+            "corpus": corpus_dir or Path(file_path).name,
+            "sample_files": sample_files if corpus_dir else 1,
+            "seed": seed,
         })
 
-        logger.info("Loading base model '%s' …", settings.EMBEDDING_MODEL_NAME)
-        model = SentenceTransformer(settings.EMBEDDING_MODEL_NAME, device="cpu")
+        logger.info("Loading base model '%s' …", base_model)
+        model = SentenceTransformer(base_model, device="cpu")
 
         acc_before = retrieval_accuracy(model, eval_pairs, paragraph_texts)
         mlflow.log_metric("retrieval_acc_before", acc_before)
@@ -173,8 +223,18 @@ def train(file_path: str, epochs: int, batch_size: int, lr: float) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Fine-tune the HSM-LCR embedding model")
     parser.add_argument("--file", default="data/sample.txt", help="Training corpus (plain text)")
+    parser.add_argument("--corpus-dir", default=None,
+                        help="Directory of .txt documents; a random slice is sampled per run")
+    parser.add_argument("--sample-files", type=int, default=5,
+                        help="Documents to sample from --corpus-dir per run")
+    parser.add_argument("--incremental", action="store_true",
+                        help="Resume from the last fine-tuned checkpoint instead of the base model")
+    parser.add_argument("--seed", type=int, default=SEED,
+                        help="Sampling seed (vary per run for different daily slices)")
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-5)
     args = parser.parse_args()
-    train(args.file, args.epochs, args.batch_size, args.lr)
+    train(args.file, args.epochs, args.batch_size, args.lr,
+          corpus_dir=args.corpus_dir, sample_files=args.sample_files,
+          incremental=args.incremental, seed=args.seed)
