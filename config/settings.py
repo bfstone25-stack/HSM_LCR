@@ -1,88 +1,61 @@
-"""
-Global configuration for the HSM-LCR engine.
+"""Global configuration for HSM-LCR.
 
-This module centralizes all configuration so that:
-- Local development can use sensible defaults.
-- Production can override values via environment variables / .env / K8s secrets.
+All values are read from environment variables; a .env file is supported
+for local development.  Kubernetes injects the same vars via Secrets/ConfigMaps.
 """
 
-import os
-from pydantic import BaseSettings
+from __future__ import annotations
+
+try:
+    from pydantic_settings import BaseSettings  # pydantic v2
+except ImportError:
+    from pydantic import BaseSettings  # pydantic v1 fallback
 
 
 class Settings(BaseSettings):
-    """
-    Application-wide configuration.
+    # ── Storage: Neo4j (hierarchical document graph) ──────────────────────
+    NEO4J_URI: str = "bolt://localhost:7687"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = "password"
 
-    In real deployment:
-    - A `.env` file may be mounted for local dev
-    - Kubernetes can inject environment variables
-    """
+    # ── Storage: Milvus (multi-level LTM vector store) ────────────────────
+    MILVUS_HOST: str = "localhost"
+    MILVUS_PORT: str = "19530"
+    MILVUS_COLLECTION_SENTENCES: str = "sentences"
+    MILVUS_COLLECTION_PARAGRAPHS: str = "paragraphs"
+    MILVUS_COLLECTION_CHAPTERS: str = "chapters"
 
-    # ============================================================
-    # --- Graph store (Neo4j) ---
-    # ============================================================
-    NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-    NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
-    NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "password")
+    # ── Storage: Redis (working-memory cache) ─────────────────────────────
+    REDIS_URL: str = "redis://localhost:6379/0"
 
-    # ============================================================
-    # --- Vector store (Milvus) ---
-    # Three collections for multi-level LTM (sent/para/chapter)
-    # ============================================================
-    MILVUS_HOST: str = os.getenv("MILVUS_HOST", "localhost")
-    MILVUS_PORT: str = os.getenv("MILVUS_PORT", "19530")
+    # ── Model ──────────────────────────────────────────────────────────────
+    EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"
+    HSA_INFERENCE_URL: str = "http://hsa-service:8000/generate"
 
-    # Sentence-level collection
-    MILVUS_COLLECTION_SENTENCES: str = os.getenv(
-        "MILVUS_COLLECTION_SENTENCES", 
-        "sentences"
-    )
+    # ── Security ───────────────────────────────────────────────────────────
+    # Comma-separated list of valid API keys.
+    # Leave empty to run in dev mode (no auth required).
+    API_KEYS: str = ""
+    RATE_LIMIT_REQUESTS: int = 20       # max calls per window per IP
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
 
-    # Paragraph-level collection
-    MILVUS_COLLECTION_PARAGRAPHS: str = os.getenv(
-        "MILVUS_COLLECTION_PARAGRAPHS", 
-        "paragraphs"
-    )
+    # ── Observability ──────────────────────────────────────────────────────
+    METRICS_PORT: int = 8001             # Prometheus scrape port
+    OTEL_ENDPOINT: str = "http://jaeger:4317"
+    OTEL_SERVICE_NAME: str = "hsm-lcr"
+    ENABLE_TRACING: bool = False         # set True when Jaeger is available
 
-    # Chapter-level collection
-    MILVUS_COLLECTION_CHAPTERS: str = os.getenv(
-        "MILVUS_COLLECTION_CHAPTERS", 
-        "chapters"
-    )
+    # ── LLM (optional — enables real answers in integrate_node) ───────────
+    # Set to your Anthropic API key to get actual LLM responses.
+    # Leave empty to use the template fallback (no API call needed).
+    ANTHROPIC_API_KEY: str = ""
 
-    # ============================================================
-    # --- Redis (optional: short-term WM cache approximation) ---
-    # ============================================================
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-
-    # ============================================================
-    # --- Embedding model ---
-    # Used in ETL + online encoding
-    # Replaced PATH with NAME for SentenceTransformer
-    # ============================================================
-    EMBEDDING_MODEL_NAME: str = os.getenv(
-        "EMBEDDING_MODEL_NAME", 
-        "sentence-transformers/all-MiniLM-L6-v2"
-    )
-
-    # ============================================================
-    # --- Raw Data Folder for downloads ---
-    # ============================================================
-    RAW_DATA_DIR: str = os.getenv("RAW_DATA_DIR", "./data/raw")
-
-    # ============================================================
-    # --- HSA / future model endpoints ---
-    # ============================================================
-    HSA_INFERENCE_URL: str = os.getenv(
-        "HSA_INFERENCE_URL", 
-        "http://hsa-service:8000/generate"
-    )
+    # ── ETL ────────────────────────────────────────────────────────────────
+    RAW_DATA_DIR: str = "./data/raw"
 
     class Config:
-        # Optional .env file for local development
         env_file = ".env"
+        env_file_encoding = "utf-8"
 
 
-# Singleton-style settings instance
 settings = Settings()

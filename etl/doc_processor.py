@@ -44,13 +44,9 @@ from pathlib import Path
 import requests
 import pandas as pd
 
-from pyspark.sql import SparkSession, DataFrame
-from pyspark.sql.functions import pandas_udf, col
-from pyspark.sql.types import ArrayType, FloatType, StringType
-
-from neo4j import GraphDatabase
-from pymilvus import connections, Collection
-
+# Heavy ETL dependencies are imported lazily inside ETLPipeline so that
+# the pure segmentation helpers (segment_document, _split_* functions)
+# can be imported and tested without Spark, Neo4j, or Milvus present.
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -58,9 +54,8 @@ logging.basicConfig(level=logging.INFO)
 
 
 # ---------------------------------------------------------------------------
-# Embedding UDF
+# Embedding UDF (Spark pandas UDF — only used inside ETLPipeline)
 # ---------------------------------------------------------------------------
-@pandas_udf(ArrayType(FloatType()))
 def compute_embeddings_batch(text_series: pd.Series) -> pd.Series:
     """Pandas UDF to compute embeddings in Spark workers.
 
@@ -253,6 +248,13 @@ class ETLPipeline:
     """
 
     def __init__(self) -> None:
+        # Lazy imports keep ETLPipeline out of the serving/test import path
+        from pyspark.sql import SparkSession
+        from pyspark.sql.functions import pandas_udf, col  # noqa: F401
+        from pyspark.sql.types import ArrayType, FloatType  # noqa: F401
+        from neo4j import GraphDatabase
+        from pymilvus import connections, Collection  # noqa: F401
+
         # Spark session
         self.spark = (
             SparkSession.builder.appName("HSM-LCR-ETL")
@@ -416,9 +418,9 @@ class ETLPipeline:
 
     def _write_to_milvus_multi_level(
         self,
-        df_chapters: DataFrame,
-        df_paragraphs: DataFrame,
-        df_sentences: DataFrame,
+        df_chapters,
+        df_paragraphs,
+        df_sentences,
     ) -> None:
         """Insert embeddings for chapters, paragraphs, sentences into Milvus.
 
@@ -432,6 +434,8 @@ class ETLPipeline:
         match the insertion order below.
         """
         logger.info("Writing multi-level embeddings into Milvus...")
+
+        from pymilvus import connections, Collection
 
         try:
             connections.connect(

@@ -1,109 +1,62 @@
+"""Create (or recreate) the three Milvus collections used by HSM-LCR.
+
+Run once after Milvus is up:
+    python scripts/create_milvus_collections.py
+
+Metric: Inner Product (IP).
+sentence-transformers outputs L2-normalised embeddings, so IP == cosine similarity.
+"""
+
 from pymilvus import (
-    connections,
-    FieldSchema,
-    CollectionSchema,
-    DataType,
-    Collection
+    connections, FieldSchema, CollectionSchema, DataType, Collection, utility,
 )
 
-EMBED_DIM = 384   # adjust if your embedding model outputs different size
+EMBED_DIM = 384   # all-MiniLM-L6-v2 output dimension
+MILVUS_HOST = "localhost"
+MILVUS_PORT = "19530"
 
 
-def create_collection(name, fields, description):
-    # Drop if exists
-    try:
+def _recreate(name, fields, description):
+    if utility.has_collection(name):
         Collection(name).drop()
-        print(f"Dropped existing collection: {name}")
-    except:
-        pass
-
-    schema = CollectionSchema(fields=fields, description=description)
-    collection = Collection(name=name, schema=schema)
-    print(f"Created Milvus collection: {name}")
-    return collection
-
-
-def create_index(collection_name):
-    collection = Collection(collection_name)
-
-    # detect vector field automatically
-    vector_field = None
-    for f in collection.schema.fields:
-        if f.dtype == DataType.FLOAT_VECTOR:
-            vector_field = f.name
-
-    if vector_field is None:
-        print(f"No vector field in {collection_name}, skip index.")
-        return
-
-    print(f"Creating index for {collection_name}.{vector_field} ...")
-
-    collection.create_index(
-        field_name=vector_field,
-        index_params={
-            "index_type": "IVF_FLAT",
-            "metric_type": "L2",
-            "params": {"nlist": 64},
-        }
+        print(f"  dropped: {name}")
+    coll = Collection(name=name, schema=CollectionSchema(fields=fields, description=description))
+    coll.create_index(
+        field_name="embedding",
+        index_params={"index_type": "IVF_FLAT", "metric_type": "IP", "params": {"nlist": 64}},
     )
-
-    print(f"Index created for {collection_name}")
+    print(f"✓ {name}")
+    return coll
 
 
 def main():
-    connections.connect("default", host="localhost", port="19530")
+    connections.connect("default", host=MILVUS_HOST, port=MILVUS_PORT)
+    print(f"Connected to Milvus at {MILVUS_HOST}:{MILVUS_PORT}\n")
 
-    # -----------------------------
-    # CHAPTERS
-    # -----------------------------
-    chapter_fields = [
-        FieldSchema(name="chapter_id", dtype=DataType.VARCHAR, max_length=64, is_primary=True),
-        FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="title", dtype=DataType.VARCHAR, max_length=1024),
-        FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=EMBED_DIM),
-    ]
-    create_collection("chapters", chapter_fields, "chapter embeddings")
-    create_index("chapters")
+    _recreate("chapters", [
+        FieldSchema("chapter_id", DataType.VARCHAR, max_length=128, is_primary=True),
+        FieldSchema("doc_id",     DataType.VARCHAR, max_length=128),
+        FieldSchema("title",      DataType.VARCHAR, max_length=1024),
+        FieldSchema("embedding",  DataType.FLOAT_VECTOR, dim=EMBED_DIM),
+    ], "chapter-level embeddings")
 
-    # -----------------------------
-    # PARAGRAPHS
-    # -----------------------------
-    paragraph_fields = [
-        FieldSchema(name="paragraph_id", dtype=DataType.VARCHAR, max_length=64, is_primary=True),
-        FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="chapter_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=4096),
-        FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=EMBED_DIM),
-    ]
-    create_collection("paragraphs", paragraph_fields, "paragraph embeddings")
-    create_index("paragraphs")
+    _recreate("paragraphs", [
+        FieldSchema("paragraph_id", DataType.VARCHAR, max_length=128, is_primary=True),
+        FieldSchema("doc_id",       DataType.VARCHAR, max_length=128),
+        FieldSchema("chapter_id",   DataType.VARCHAR, max_length=128),
+        FieldSchema("text",         DataType.VARCHAR, max_length=4096),
+        FieldSchema("embedding",    DataType.FLOAT_VECTOR, dim=EMBED_DIM),
+    ], "paragraph-level embeddings")
 
-    # -----------------------------
-    # SENTENCES
-    # -----------------------------
-    sentence_fields = [
-        FieldSchema(name="sentence_id", dtype=DataType.VARCHAR, max_length=64, is_primary=True),
-        FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="paragraph_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=4096),
-        FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=EMBED_DIM),
-    ]
-    create_collection("sentences", sentence_fields, "sentence embeddings")
-    create_index("sentences")
+    _recreate("sentences", [
+        FieldSchema("sentence_id",  DataType.VARCHAR, max_length=128, is_primary=True),
+        FieldSchema("doc_id",       DataType.VARCHAR, max_length=128),
+        FieldSchema("paragraph_id", DataType.VARCHAR, max_length=128),
+        FieldSchema("text",         DataType.VARCHAR, max_length=4096),
+        FieldSchema("embedding",    DataType.FLOAT_VECTOR, dim=EMBED_DIM),
+    ], "sentence-level embeddings")
 
-    # -----------------------------
-    # DOCUMENT CHUNKS
-    # -----------------------------
-    chunk_fields = [
-        FieldSchema(name="chunk_id", dtype=DataType.VARCHAR, max_length=64, is_primary=True),
-        FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=64),
-        FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=4096),
-        FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=EMBED_DIM),
-    ]
-    create_collection("document_chunks", chunk_fields, "chunk embeddings")
-    create_index("document_chunks")
-
-    print("All collections and indexes created.")
+    print("\nAll Milvus collections ready.")
 
 
 if __name__ == "__main__":

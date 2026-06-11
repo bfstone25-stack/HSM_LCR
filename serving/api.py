@@ -1,93 +1,169 @@
-
 """FastAPI serving layer for HSM-LCR.
 
-Exposes a single `/predict` endpoint that:
-- Accepts (doc_id, query).
-- Runs the LCR workflow.
-- Returns a final answer + simple trace information.
+Endpoint
+--------
+POST /reason  { "doc_id": "...", "query": "..." }
+              → { "answer": "...", "trace": { ... } }
 
-Includes:
-- Simple Redis-based caching for focus results (optional).
+Wired-in production features
+-----------------------------
+Security     : API key auth + per-IP rate limiting (AuthRateLimitMiddleware)
+Cache        : Redis — skips the full workflow when result already known
+Observability: Prometheus REQUEST_COUNT metric + per-request request_id header
+Resilience   : asyncio.to_thread wraps the synchronous LangGraph invoke so
+               the event loop is never blocked
 """
 
 from __future__ import annotations
 
-from typing import Dict, Any
-import json
+import asyncio
 import hashlib
+import json
 import logging
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, Dict
 
-from fastapi import FastAPI, HTTPException
+import redis.asyncio as aioredis
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
-import redis
 
 from config.settings import settings
+from observability.monitor import REQUEST_COUNT, get_tracer, start_metrics_server
 from orchestrator.lcr_workflow import build_lcr_workflow
+from serving.middleware.auth import AuthRateLimitMiddleware
 
 logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s — %(message)s")
 
-app = FastAPI(title="HSM-LCR Inference Engine", version="0.1.0")
+
+# ── Startup / shutdown ────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize shared resources once at startup; clean up on shutdown."""
+    logger.info("HSM-LCR starting up")
+
+    # Build the LangGraph workflow (loads embedding model on first request)
+    app.state.lcr_app = build_lcr_workflow()
+
+    # Async Redis client (shared across requests)
+    app.state.redis = aioredis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+    # Start Prometheus scrape endpoint on a separate port
+    start_metrics_server()
+
+    # Lazy-init OpenTelemetry tracer
+    get_tracer()
+
+    yield
+
+    logger.info("HSM-LCR shutting down")
+    await app.state.redis.aclose()
 
 
-class QueryRequest(BaseModel):
-    """Request body for /predict."""
+# ── App setup ─────────────────────────────────────────────────────────────────
 
+app = FastAPI(title="HSM-LCR Inference Engine", version="1.0.0", lifespan=lifespan)
+
+# Middleware must be registered before the first request (at import time).
+# AuthRateLimitMiddleware creates its own Redis connection from settings.
+app.add_middleware(AuthRateLimitMiddleware)
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    """Attach a unique X-Request-ID header to every response."""
+    request_id = str(uuid.uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+# Auth + rate limit middleware is registered after the app object exists so
+# it can receive the shared Redis client.
+
+
+# ── Request / response models ─────────────────────────────────────────────────
+
+class ReasonRequest(BaseModel):
     doc_id: str
     query: str
 
 
-# Redis client (for result caching)
-redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
-
-# Pre-compile the LCR workflow graph once at startup
-lcr_app = build_lcr_workflow()
-
-
-def _make_cache_key(doc_id: str, query: str, stage: str) -> str:
-    raw = f"{doc_id}:{query}:{stage}"
-    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+class ReasonResponse(BaseModel):
+    answer: str
+    cached: bool
+    trace: Dict[str, Any]
 
 
-@app.post("/predict")
-async def predict(req: QueryRequest) -> Dict[str, Any]:
-    """Main prediction endpoint.
+# ── Helper ────────────────────────────────────────────────────────────────────
 
-    In a more advanced setup you would:
-    - Add authentication / rate limiting.
-    - Log structured traces to an observability backend.
-    """
-    logger.info("Received /predict request doc_id=%s", req.doc_id)
+def _cache_key(doc_id: str, query: str) -> str:
+    raw = f"{doc_id}:{query}"
+    return "lcr:" + hashlib.sha256(raw.encode()).hexdigest()
 
-    # Check for cached focus results (optional optimization)
-    focus_key = _make_cache_key(req.doc_id, req.query, "focus")
-    cached_target_ids = redis_client.get(focus_key)
 
-    initial_state: Dict[str, Any] = {
-        "doc_id": req.doc_id,
-        "query": req.query,
-    }
-    if cached_target_ids is not None:
+# ── Endpoints ─────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.post("/reason", response_model=ReasonResponse)
+async def reason(req: ReasonRequest, request: Request):
+    """Run the LCR pipeline for a given document and query."""
+    tracer = get_tracer()
+    redis: aioredis.Redis = request.app.state.redis
+    lcr_app = request.app.state.lcr_app
+
+    with tracer.start_as_current_span("lcr.request") as span:
+        span.set_attribute("doc_id", req.doc_id)
+        span.set_attribute("query_len", len(req.query))
+
+        # ── Cache check ───────────────────────────────────────────────────
+        key = _cache_key(req.doc_id, req.query)
         try:
-            initial_state["target_para_ids"] = json.loads(cached_target_ids)
-            logger.info("Reusing cached target_para_ids for doc_id=%s", req.doc_id)
-        except json.JSONDecodeError:
-            logger.warning("Failed to decode cached target_para_ids; ignoring cache.")
+            cached = await redis.get(key)
+        except Exception:
+            cached = None
 
-    try:
-        result_state = lcr_app.invoke(initial_state)
-    except Exception as exc:
-        logger.exception("LCR workflow failed: %s", exc)
-        raise HTTPException(status_code=500, detail="LCR workflow execution failed.") from exc
+        if cached:
+            logger.info("Cache hit doc_id=%s", req.doc_id)
+            REQUEST_COUNT.labels(status="cached").inc()
+            cached_data = json.loads(cached)
+            return ReasonResponse(
+                answer=cached_data["answer"],
+                cached=True,
+                trace=cached_data["trace"],
+            )
 
-    # Write focus stage result to cache for future calls
-    target_para_ids = result_state.get("target_para_ids", [])
-    if target_para_ids:
-        redis_client.setex(focus_key, 3600, json.dumps(target_para_ids))
+        # ── Run workflow (in thread — invoke is synchronous) ──────────────
+        try:
+            result_state = await asyncio.to_thread(
+                lcr_app.invoke,
+                {"doc_id": req.doc_id, "query": req.query},
+            )
+        except Exception as exc:
+            logger.exception("LCR workflow failed for doc_id=%s: %s", req.doc_id, exc)
+            REQUEST_COUNT.labels(status="error").inc()
+            raise HTTPException(status_code=500, detail="LCR workflow execution failed")
 
-    return {
-        "answer": result_state.get("final_answer", ""),
-        "trace": {
-            "focused_paragraphs": len(target_para_ids),
-            "retrieved_evidence_count": len(result_state.get("retrieved_evidence", [])),
-        },
-    }
+        trace_info = {
+            "focused_paragraphs": len(result_state.get("target_para_ids", [])),
+            "evidence_chunks": len(result_state.get("retrieved_evidence", [])),
+        }
+        answer = result_state.get("final_answer", "")
+
+        # ── Cache result (TTL 1 hour) ─────────────────────────────────────
+        try:
+            await redis.setex(key, 3600, json.dumps({"answer": answer, "trace": trace_info}))
+        except Exception as exc:
+            logger.warning("Failed to write result to cache: %s", exc)
+
+        REQUEST_COUNT.labels(status="ok").inc()
+        return ReasonResponse(answer=answer, cached=False, trace=trace_info)
+
+

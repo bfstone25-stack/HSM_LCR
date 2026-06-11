@@ -1,0 +1,55 @@
+# Jenkins 独立 compose 文件 — 不与主栈混用
+#
+# 启动:
+#   docker compose -f infra/jenkins/docker-compose.jenkins.yml up -d
+#
+# 首次解锁:
+#   docker exec hsm-jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+#   然后浏览器打开 http://localhost:8080
+#
+# 安装推荐插件后，额外安装:
+#   - GitHub Integration Plugin
+#   - Docker Pipeline Plugin
+#   - Blue Ocean (可选，更好看的 UI)
+#
+# Jenkins + GitHub Webhook 一次性配置:
+#   1. Jenkins → Manage Jenkins → Credentials
+#      → (global) → Add Credentials
+#      Kind: Username with password
+#      Username: <你的 GitHub 用户名>
+#      Password: <GitHub Personal Access Token (repo + write:packages)>
+#      ID: github-token
+#
+#   2. GitHub repo → Settings → Webhooks → Add webhook
+#      Payload URL: http://<your-server-ip>:8080/github-webhook/
+#      Content type: application/json
+#      Secret: (留空或设置与 Jenkins 一致)
+#      Events: Just the push event ✓
+#
+#   3. New Jenkins Job → Pipeline
+#      Definition: Pipeline script from SCM
+#      SCM: Git  →  Repository URL: https://github.com/<org>/HSM_LCR.git
+#      Credentials: github-token
+#      Branch: */main
+#      Script Path: Jenkinsfile
+#      Build Triggers: ✓ GitHub hook trigger for GITScm polling
+
+services:
+  jenkins:
+    image: jenkins/jenkins:lts-jdk17
+    container_name: hsm-jenkins
+    user: root                          # needed to access Docker socket
+    environment:
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false"
+      JENKINS_OPTS: "--prefix=/jenkins" # optional: serve under /jenkins
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock  # lets Jenkins run Docker
+      - /usr/bin/docker:/usr/bin/docker             # Docker CLI in container
+    ports:
+      - "8080:8080"    # Jenkins UI
+      - "50000:50000"  # Jenkins agent port
+    restart: unless-stopped
+
+volumes:
+  jenkins_home:

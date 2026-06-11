@@ -1,0 +1,41 @@
+Chapter 1 Introduction to HSM-LCR
+
+Large Language Models have achieved remarkable success in long-form understanding, reasoning, and generation tasks. However, most Transformer-based architectures remain fundamentally limited by their quadratic attention complexity and lack of hierarchical semantic abstraction, making them inefficient for tasks involving millions of tokens or multi-document reasoning.
+
+Recent efforts such as Longformer, BigBird, and LongNet mitigate this issue through sparse or dilated attention, yet they primarily focus on computational scalability rather than semantic structure preservation. Real-world documents naturally exhibit hierarchical organization — chapters, sections, paragraphs, and sentences — each carrying distinct semantic granularity.
+
+Flattening such structures into a single token sequence leads to semantic dilution and long-chain reasoning failure. Existing long-context models either compress representations into sliding windows or introduce heuristic memory caches, both of which fail to capture relationships across abstraction levels.
+
+Chapter 2 Hierarchical Sparse Attention
+
+The Hierarchical Sparse Attention mechanism explicitly models multi-level semantic relations with inter-layer residual coupling. For each level in the hierarchy — sentences, paragraphs, and chapters — we compute sparse attention using a structure-aware mask that enforces locality along the document structure.
+
+The hierarchy mask restricts attention to structurally plausible neighborhoods, preventing spurious long-range hops that waste compute and degrade accuracy. This approach improves both efficiency and stability by constraining attention to same-section or neighboring-section nodes.
+
+Cross-layer residual propagation passes salient information upward through the hierarchy. A learned projection maps level l minus one representations to level l, and a coupling strength parameter lambda controls how much lower-level evidence is elevated to the higher abstraction level. This acts as a signal elevator, helping evidence proposed at sentence level reach chapter-level reasoning.
+
+Chapter 3 Multi-Level Memory Fusion
+
+The Multi-Level Memory Fusion module dynamically blends working memory and long-term memory based on task-dependent attention weights. Working memory is a short-term buffer of recent, high-salience tokens that is small and fast to access. Long-term memory is a persistent key-value store of semantic summaries that is larger but indexed for efficient retrieval.
+
+At each reasoning step, a query vector representing the current reasoning focus is used to retrieve from both memory stores. The fusion gate alpha is learned from the query and determines how much to rely on working memory versus long-term memory. Early exploration phases prefer long-term memory, while later verification phases prefer working memory.
+
+Retrieval from long-term memory uses similarity-based read with approximate nearest neighbor acceleration. The retrieval returns a weighted sum of value vectors, weighted by softmax similarities between the query and stored keys.
+
+Chapter 4 Long-Chain Reasoning
+
+The Focus-Refine-Integrate controller builds reliable reasoning chains over long documents. In the Focus stage, coarse document units such as chapter and paragraph summaries are used to select a small set of candidate regions relevant to the query.
+
+In the Refine stage, the system drills down to sentence-level evidence within the focused regions, calling the Multi-Level Memory Fusion module to retrieve detailed evidence from both working and long-term memory stores.
+
+In the Integrate stage, the retrieved evidence is composed into a reasoning chain, and the final answer is produced by conditioning a language model on the concatenated reasoning chain and the original query. The controller uses ramping thresholds that demand higher certainty as the reasoning chain deepens, limiting error compounding.
+
+Chapter 5 Experiments and Results
+
+HSM-LCR was evaluated on three long-context task families: multi-hop reasoning, long-document summarization, and cross-document question answering. All experiments used fixed random seeds and matched parameter counts with baseline models.
+
+The main results show that HSM-LCR achieves a Long-range Information Retention score of 0.91, significantly outperforming Longformer at 0.68, BigBird at 0.72, LongNet at 0.75, and H-MEM at 0.80. The Logic Chain Completeness score reaches 0.82, and the Hierarchical Consistency Score reaches 0.87.
+
+Ablation studies confirm that removing the HSA mask hurts hierarchical consistency most. Removing cross-layer residuals significantly reduces both information retention and chain completeness. Working memory and long-term memory are complementary: working memory excels at verification while long-term memory supports exploration. The learned fusion gate balances these phases effectively.
+
+Robustness tests show that HSM-LCR degrades by only 1.6 LIR points under noise injection, compared to 6.8 points for Longformer. Adversarial placement of key evidence near window boundaries causes only 1.1 point LIR loss thanks to the neighbor band in the HSA mask.

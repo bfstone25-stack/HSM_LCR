@@ -1,7 +1,26 @@
+# HSM-LCR local development stack
+#
+# Services
+# ────────────────────────────────────────────────────────────────────────────
+# Data stores   : Milvus (vector LTM)  → 19530
+#                 Neo4j (graph)        → 7474 (browser), 7687 (bolt)
+#                 Redis (WM cache)     → 6379
+# Observability : Prometheus           → 9090
+#                 Grafana              → 3000  (admin / admin)
+#                 Jaeger               → 16686 (UI), 4317 (OTLP gRPC)
+# Milvus deps   : etcd, minio
+# ────────────────────────────────────────────────────────────────────────────
+#
+# Quick start:
+#   docker compose up -d
+#   uvicorn serving.api:app --reload --port 8000
+
 services:
+
+  # ── Milvus dependencies ────────────────────────────────────────────────────
   etcd:
     image: quay.io/coreos/etcd:v3.5.5
-    container_name: milvus-etcd
+    container_name: hsm-etcd
     environment:
       ETCD_AUTO_COMPACTION_MODE: revision
       ETCD_AUTO_COMPACTION_RETENTION: "1000"
@@ -21,22 +40,21 @@ services:
 
   minio:
     image: minio/minio:RELEASE.2023-03-20T20-16-18Z
-    container_name: milvus-minio
+    container_name: hsm-minio
     environment:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
     command: server /data
-    # external 9002 -> internal 9000 to avoid conflict with your existing infra-minio
     ports:
       - "9002:9000"
 
-  milvus-standalone:
+  # ── Milvus vector store (LTM) ─────────────────────────────────────────────
+  milvus:
     image: milvusdb/milvus:v2.4.4
-    container_name: milvus-standalone
+    container_name: hsm-milvus
     depends_on:
       - etcd
       - minio
-    # 🔑 This is the piece that was missing: actually start Milvus
     command: ["milvus", "run", "standalone"]
     environment:
       ETCD_ENDPOINTS: "etcd:2379"
@@ -47,3 +65,79 @@ services:
     ports:
       - "19530:19530"
       - "9091:9091"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── Neo4j graph store (document hierarchy) ────────────────────────────────
+  neo4j:
+    image: neo4j:5.18-community
+    container_name: hsm-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/password
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*,gds.*"
+    ports:
+      - "7474:7474"   # Browser UI
+      - "7687:7687"   # Bolt
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "password", "RETURN 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── Redis (working-memory cache) ──────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: hsm-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Prometheus (metrics scraper) ──────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: hsm-prometheus
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+
+  # ── Grafana (dashboards) ──────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: hsm-grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+
+  # ── Jaeger (distributed tracing) ─────────────────────────────────────────
+  jaeger:
+    image: jaegertracing/all-in-one:1.56
+    container_name: hsm-jaeger
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC (used by OpenTelemetry SDK)
+
+volumes:
+  neo4j_data:
+  grafana_data:

@@ -1,9 +1,12 @@
+"""VectorStore: Milvus wrapper for fine-grained (Refine) retrieval.
 
-"""VectorStore: Milvus wrapper for fine-grained retrieval.
+Three-level LTM collections mirror the HSM-LCR hierarchy:
+  sentences   — finest granularity, used in the Refine step
+  paragraphs  — mid-level, used for cross-paragraph evidence fusion
+  chapters    — coarsest, used as backup when Neo4j focus returns nothing
 
-VectorStore is responsible for **refine** step:
-- Restrict search to paragraph ids selected in the focus step.
-- Retrieve the most relevant textual chunks (sentences / spans) as evidence.
+A CircuitBreaker protects every Milvus call so a downed vector store
+degrades gracefully (empty results) instead of crashing the pipeline.
 """
 
 from __future__ import annotations
@@ -11,38 +14,47 @@ from __future__ import annotations
 from typing import List
 import logging
 
-from pymilvus import connections, Collection
-
 from config.settings import settings
+from storage.resilience import CircuitBreaker
 
 logger = logging.getLogger(__name__)
 
 
 class VectorStore:
-    """Thin wrapper around Milvus collection.
+    """Multi-level Milvus wrapper.
 
-    The collection schema is assumed to contain:
-    - `paragraph_id` (scalar field, e.g., string or int)
-    - `text` (scalar field, the raw text)
-    - `embedding` (vector field)
+    Collections are loaded lazily on first use so the constructor never
+    blocks the FastAPI startup.
     """
 
     def __init__(self) -> None:
-        # Establish connection on initialization.
+        self._breaker = CircuitBreaker(
+            failure_threshold=5, recovery_timeout=30.0, name="milvus"
+        )
+        self._connected = False
+
+    # ── connection ────────────────────────────────────────────────────────
+
+    def _ensure_connected(self) -> None:
+        if self._connected:
+            return
+        from pymilvus import connections  # lazy import
         connections.connect(
             alias="default",
             host=settings.MILVUS_HOST,
             port=settings.MILVUS_PORT,
         )
-        logger.info(
-            "Connected to Milvus at %s:%s",
-            settings.MILVUS_HOST,
-            settings.MILVUS_PORT,
-        )
+        self._connected = True
+        logger.info("Connected to Milvus at %s:%s", settings.MILVUS_HOST, settings.MILVUS_PORT)
 
-        self.collection = Collection(settings.MILVUS_COLLECTION)
-        self.collection.load()
-        logger.info("Milvus collection '%s' loaded", settings.MILVUS_COLLECTION)
+    def _get_collection(self, name: str):
+        from pymilvus import Collection  # lazy import
+        self._ensure_connected()
+        coll = Collection(name)
+        coll.load()
+        return coll
+
+    # ── public interface ──────────────────────────────────────────────────
 
     def refine_search(
         self,
@@ -50,52 +62,68 @@ class VectorStore:
         query_embedding: list,
         top_k: int = 10,
     ) -> List[str]:
-        """Fine-grained vector search within a paragraph subset.
+        """Find the top-k sentence-level evidence chunks within given paragraphs.
 
         Args:
-            target_paragraph_ids: Candidate paragraphs from GraphStore.
-            query_embedding: Query embedding vector (sentence-level).
-            top_k: Max number of textual chunks to return.
+            target_paragraph_ids: Paragraph ids from the Focus step (Neo4j).
+            query_embedding: Sentence-level query vector.
+            top_k: Max chunks to return.
 
         Returns:
-            List of evidence texts (strings).
+            List of evidence text strings.
         """
         if not target_paragraph_ids:
-            logger.warning("VectorStore.refine_search called with empty paragraph_ids")
+            logger.warning("refine_search called with empty paragraph_ids")
             return []
 
-        # Milvus expression language for filtering by paragraph_id.
-        # NOTE: adjust this for your actual schema type (string/int).
-        expr = f"paragraph_id in {target_paragraph_ids!r}"
-        search_params = {"metric_type": "L2", "params": {"nprobe": 10}}
-
-        logger.info(
-            "Searching Milvus with filter=%s top_k=%d", expr, top_k
-        )
-
-        results = self.collection.search(
-            data=[query_embedding],
-            anns_field="embedding",
-            param=search_params,
-            limit=top_k,
-            expr=expr,
-            output_fields=["text", "paragraph_id"],
-        )
-
-        if not results:
-            logger.warning("Milvus search returned no results")
-            return []
-
-        hits = results[0]
-        evidences: List[str] = []
-        for hit in hits:
-            text = hit.entity.get("text")  # type: ignore[assignment]
-            evidences.append(text)
-            logger.debug(
-                "Milvus hit para_id=%s distance=%.4f",
-                hit.entity.get("paragraph_id"),
-                hit.distance,
+        def _search() -> List[str]:
+            coll = self._get_collection(settings.MILVUS_COLLECTION_SENTENCES)
+            expr = f"paragraph_id in {target_paragraph_ids!r}"
+            results = coll.search(
+                data=[query_embedding],
+                anns_field="embedding",
+                param={"metric_type": "IP", "params": {"nprobe": 10}},
+                limit=top_k,
+                expr=expr,
+                output_fields=["text", "paragraph_id"],
             )
+            if not results:
+                return []
+            return [hit.entity.get("text", "") for hit in results[0]]
 
-        logger.info("VectorStore returned %d evidence chunks", len(evidences))
-        return evidences
+        try:
+            evidence = self._breaker.call(_search)
+            logger.info("VectorStore returned %d evidence chunks", len(evidence))
+            return evidence
+        except RuntimeError as exc:
+            logger.error("VectorStore circuit breaker blocked call: %s", exc)
+            return []
+        except Exception as exc:
+            logger.error("VectorStore search failed: %s", exc)
+            return []
+
+    def chapter_search(
+        self,
+        query_embedding: list,
+        top_k: int = 3,
+    ) -> List[str]:
+        """Fallback chapter-level search (used when Neo4j focus returns nothing)."""
+
+        def _search() -> List[str]:
+            coll = self._get_collection(settings.MILVUS_COLLECTION_CHAPTERS)
+            results = coll.search(
+                data=[query_embedding],
+                anns_field="embedding",
+                param={"metric_type": "IP", "params": {"nprobe": 5}},
+                limit=top_k,
+                output_fields=["chapter_id"],
+            )
+            if not results:
+                return []
+            return [hit.entity.get("chapter_id", "") for hit in results[0]]
+
+        try:
+            return self._breaker.call(_search)
+        except Exception as exc:
+            logger.error("VectorStore chapter_search failed: %s", exc)
+            return []
