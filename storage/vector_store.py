@@ -89,7 +89,7 @@ class VectorStore:
             )
             if not results:
                 return []
-            return [hit.entity.get("text", "") for hit in results[0]]
+            return [hit.entity.get("text") or "" for hit in results[0]]
 
         try:
             evidence = self._breaker.call(_search)
@@ -120,7 +120,7 @@ class VectorStore:
             )
             if not results:
                 return []
-            return [hit.entity.get("chapter_id", "") for hit in results[0]]
+            return [hit.entity.get("chapter_id") or "" for hit in results[0]]
 
         try:
             return self._breaker.call(_search)

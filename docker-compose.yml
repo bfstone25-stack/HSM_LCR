@@ -4,9 +4,9 @@
 # ────────────────────────────────────────────────────────────────────────────
 # Data stores   : Milvus (vector LTM)  → 19530
 #                 Neo4j (graph)        → 7474 (browser), 7687 (bolt)
-#                 Redis (WM cache)     → 6379
+#                 Redis (WM cache)     → 6380 (host; 6379 internal)
 # Observability : Prometheus           → 9090
-#                 Grafana              → 3000  (admin / admin)
+#                 Grafana              → 3001  (admin / admin)
 #                 Jaeger               → 16686 (UI), 4317 (OTLP gRPC)
 # Milvus deps   : etcd, minio
 # ────────────────────────────────────────────────────────────────────────────
@@ -95,7 +95,7 @@ services:
     image: redis:7-alpine
     container_name: hsm-redis
     ports:
-      - "6379:6379"
+      - "6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -124,7 +124,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
     ports:
-      - "3000:3000"
+      - "3001:3000"
     volumes:
       - grafana_data:/var/lib/grafana
 
@@ -135,8 +135,8 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "16686:16686"   # Jaeger UI
-      - "4317:4317"     # OTLP gRPC (used by OpenTelemetry SDK)
+      - "16687:16686"   # Jaeger UI
+      - "4318:4317"     # OTLP gRPC (used by OpenTelemetry SDK)
 
 volumes:
   neo4j_data:

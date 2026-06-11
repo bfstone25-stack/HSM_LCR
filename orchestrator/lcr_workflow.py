@@ -46,7 +46,7 @@ class _EmbeddingClient:
         if cls._model is None:
             from sentence_transformers import SentenceTransformer  # lazy import
             logger.info("Loading embedding model '%s'", settings.EMBEDDING_MODEL_NAME)
-            cls._model = SentenceTransformer(settings.EMBEDDING_MODEL_NAME)
+            cls._model = SentenceTransformer(settings.EMBEDDING_MODEL_NAME, device="cpu")
         return cls._model.encode(text, show_progress_bar=False).tolist()
 
 

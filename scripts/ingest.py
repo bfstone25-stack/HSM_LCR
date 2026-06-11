@@ -33,7 +33,7 @@ BATCH_SIZE = 64
 
 def _embed(model: SentenceTransformer, texts: list[str]) -> list[list[float]]:
     """Embed a list of texts in batches, return list of float lists."""
-    vecs = model.encode(texts, batch_size=BATCH_SIZE, show_progress_bar=True, normalize_embeddings=True)
+    vecs = model.encode(texts, batch_size=BATCH_SIZE, show_progress_bar=False, normalize_embeddings=True)
     return vecs.tolist()
 
 
@@ -77,44 +77,44 @@ def write_to_neo4j(driver, doc_id: str, segments: dict) -> None:
 
 # ── Milvus write ───────────────────────────────────────────────────────────────
 
-def write_to_milvus(model: SentenceTransformer, doc_id: str, segments: dict) -> None:
-    logger.info("Computing embeddings and writing to Milvus …")
+def write_to_milvus(doc_id: str, segments: dict, embeddings: dict) -> None:
+    """Insert precomputed embeddings into Milvus.
 
-    # ── chapters ──────────────────────────────────────────────────────────
+    Embeddings must be computed BEFORE the gRPC connection is opened —
+    pymilvus's gRPC threads deadlock with torch on macOS if torch
+    initializes after grpc.
+    """
+    logger.info("Writing vectors to Milvus …")
+
     chapters = segments["chapters"]
     if chapters:
-        vecs = _embed(model, [c["text"] for c in chapters])
         Collection("chapters").insert([
             [c["chapter_id"] for c in chapters],
             [doc_id] * len(chapters),
             [c["chapter_title"] for c in chapters],
-            vecs,
+            embeddings["chapters"],
         ])
         logger.info("Milvus: inserted %d chapter vectors", len(chapters))
 
-    # ── paragraphs ────────────────────────────────────────────────────────
     paragraphs = segments["paragraphs"]
     if paragraphs:
-        vecs = _embed(model, [p["text"] for p in paragraphs])
         Collection("paragraphs").insert([
             [p["paragraph_id"] for p in paragraphs],
             [doc_id] * len(paragraphs),
             [p["chapter_id"] for p in paragraphs],
             [p["text"][:4000] for p in paragraphs],
-            vecs,
+            embeddings["paragraphs"],
         ])
         logger.info("Milvus: inserted %d paragraph vectors", len(paragraphs))
 
-    # ── sentences ─────────────────────────────────────────────────────────
     sentences = segments["sentences"]
     if sentences:
-        vecs = _embed(model, [s["text"] for s in sentences])
         Collection("sentences").insert([
             [s["sentence_id"] for s in sentences],
             [doc_id] * len(sentences),
             [s["paragraph_id"] for s in sentences],
             [s["text"][:4000] for s in sentences],
-            vecs,
+            embeddings["sentences"],
         ])
         logger.info("Milvus: inserted %d sentence vectors", len(sentences))
 
@@ -138,6 +138,18 @@ def ingest(file_path: str, doc_id: str) -> None:
     logger.info("Segments: %d chapters / %d paragraphs / %d sentences",
                 len(segments["chapters"]), len(segments["paragraphs"]), len(segments["sentences"]))
 
+    # Embeddings FIRST — torch must initialize before any gRPC connection
+    # (pymilvus gRPC threads deadlock torch init on macOS otherwise).
+    logger.info("Loading embedding model '%s' …", MODEL_NAME)
+    model = SentenceTransformer(MODEL_NAME, device="cpu")
+    logger.info("Computing embeddings …")
+    embeddings = {
+        "chapters":   _embed(model, [c["text"] for c in segments["chapters"]]) if segments["chapters"] else [],
+        "paragraphs": _embed(model, [p["text"] for p in segments["paragraphs"]]) if segments["paragraphs"] else [],
+        "sentences":  _embed(model, [s["text"] for s in segments["sentences"]]) if segments["sentences"] else [],
+    }
+    logger.info("Embeddings done.")
+
     # Neo4j
     driver = GraphDatabase.driver(
         settings.NEO4J_URI, auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD)
@@ -147,9 +159,7 @@ def ingest(file_path: str, doc_id: str) -> None:
 
     # Milvus
     connections.connect("default", host=settings.MILVUS_HOST, port=settings.MILVUS_PORT)
-    logger.info("Loading embedding model '%s' …", MODEL_NAME)
-    model = SentenceTransformer(MODEL_NAME)
-    write_to_milvus(model, doc_id, segments)
+    write_to_milvus(doc_id, segments, embeddings)
 
     logger.info("\n✓ Ingestion complete for doc_id='%s'", doc_id)
     logger.info("  You can now query:  POST /reason  {\"doc_id\": \"%s\", \"query\": \"...\"}", doc_id)
