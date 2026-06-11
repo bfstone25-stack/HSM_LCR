@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     # ── ETL ────────────────────────────────────────────────────────────────
     RAW_DATA_DIR: str = "./data/raw"
 
+    # ── Training (MLflow experiment tracking + model registry) ────────────
+    MLFLOW_TRACKING_URI: str = "http://localhost:5002"
+    MLFLOW_EXPERIMENT: str = "hsm-lcr-embedder"
+    FINETUNED_MODEL_DIR: str = "./models_store/finetuned-embedder"
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

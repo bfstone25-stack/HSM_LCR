@@ -130,3 +130,17 @@ def test_health_returns_ok():
             assert response.status_code == 200
             assert response.json() == {"status": "ok"}
             assert "x-request-id" in response.headers
+
+
+# ── Training pipeline ──────────────────────────────────────────────────────
+
+def test_build_pairs_from_sample():
+    """build_pairs derives (sentence, paragraph) pairs without ML deps."""
+    from training.finetune_embedder import build_pairs
+
+    train_pairs, eval_pairs, paragraphs = build_pairs("data/sample.txt")
+    assert len(train_pairs) > 0
+    assert len(eval_pairs) >= 4
+    assert len(paragraphs) > 0
+    sent, para = train_pairs[0]
+    assert sent in para  # each sentence belongs to its parent paragraph

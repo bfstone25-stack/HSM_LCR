@@ -30,6 +30,9 @@ tqdm>=4.66.0
 # ── LLM (optional — real answers in integrate_node) ───────────────────────
 anthropic>=0.40.0
 
+# ── Training / MLOps ───────────────────────────────────────────────────────
+mlflow>=2.14.0,<3.0
+
 # ── Observability ──────────────────────────────────────────────────────────
 prometheus-client>=0.20.0
 opentelemetry-sdk>=1.24.0
