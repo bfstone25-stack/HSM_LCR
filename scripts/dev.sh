@@ -100,6 +100,15 @@ open_tunnel() {
     echo "  │  Prometheus   →  http://localhost:9090      │"
     echo "  └─────────────────────────────────────────────┘"
     echo ""
+
+    # 自动在 Mac 打开所有 dashboards
+    open "http://localhost:8010/docs"       # HSM-LCR API docs
+    open "http://localhost:5002"            # MLflow
+    open "http://localhost:3001"            # Grafana
+    open "http://localhost:7474"            # Neo4j browser
+    open "http://localhost:16687"          # Jaeger
+    open "http://localhost:9090"           # Prometheus
+
     log "Tunnel running (PID $(cat $PID_FILE)). Ctrl-C or 'bash scripts/dev.sh stop' to quit."
 }
 
