@@ -49,11 +49,12 @@ start_api socialmoe "$HOME/Social_MoE" "main:app" 8020 /tmp/socialmoe_api.log \
     RAY_ADDRESS=local \
     MLFLOW_TRACKING_URI=http://localhost:5000 \
     REDIS_URL=redis://localhost:6379/4
-# BV-ToT: gateway only (worker-node needs GPU/CUDA image — too large for this VM)
-# gateway has a circuit breaker: returns null gracefully when worker is unavailable
-log "Starting BV-ToT gateway (Docker, CPU-mock mode)..."
-docker compose -f "$HOME/BV-ToT/infra/docker-compose.yml" --env-file "$HOME/BV-ToT/.env" \
-    up -d gateway-node
+start_api bvtot  "$HOME/BV-ToT"    "gateway.main:app"   8040 /tmp/bvtot_api.log \
+    MLFLOW_TRACKING_URI=http://localhost:5000 \
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
+    REDIS_URL=redis://localhost:6379/3 \
+    NEO4J_URI=bolt://localhost:7687 \
+    GPU_WORKER_TARGET=localhost:50051
 
 # ── 4. Wait briefly and report status ────────────────────────────────────
 sleep 6
