@@ -101,13 +101,29 @@ open_tunnel() {
     echo "  └─────────────────────────────────────────────┘"
     echo ""
 
-    # 自动在 Mac 打开所有 dashboards
-    open "http://localhost:8010/docs"       # HSM-LCR API docs
-    open "http://localhost:5002"            # MLflow
-    open "http://localhost:3001"            # Grafana
-    open "http://localhost:7474"            # Neo4j browser
-    open "http://localhost:16687"          # Jaeger
-    open "http://localhost:9090"           # Prometheus
+    # 自动在 Mac 打开所有项目的 dashboards（重复端口只开一次）
+    # ── HSM-LCR ──────────────────────────────────────
+    open "http://localhost:8010/docs"   # HSM-LCR API
+    open "http://localhost:5002"        # HSM-LCR MLflow
+    open "http://localhost:3001"        # HSM-LCR Grafana
+    open "http://localhost:7474"        # HSM-LCR Neo4j
+    open "http://localhost:16687"       # HSM-LCR Jaeger
+    open "http://localhost:8080"        # HSM-LCR Jenkins / RecurLM Airflow
+    # ── RecurLM ──────────────────────────────────────
+    open "http://localhost:8000"        # RecurLM API
+    open "http://localhost:8090"        # RecurLM Jenkins
+    open "http://localhost:5001"        # RecurLM / RLS MLflow
+    open "http://localhost:3000"        # RecurLM / RLS / BV-ToT / Social-MoE Grafana
+    open "http://localhost:16686"       # RecurLM / Social-MoE Jaeger
+    open "http://localhost:5050"        # RecurLM Docker Registry UI
+    # ── RLS ──────────────────────────────────────────
+    open "http://localhost:7475"        # RLS Neo4j
+    open "http://localhost:8001"        # RLS ChromaDB
+    # ── BV-ToT ───────────────────────────────────────
+    open "http://localhost:9001"        # MinIO Console (BV-ToT / RecurLM / Social-MoE)
+    open "http://localhost:5000"        # BV-ToT MLflow
+    # ── Shared ───────────────────────────────────────
+    open "http://localhost:9090"        # Prometheus
 
     log "Tunnel running (PID $(cat $PID_FILE)). Ctrl-C or 'bash scripts/dev.sh stop' to quit."
 }
