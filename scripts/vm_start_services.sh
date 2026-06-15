@@ -49,11 +49,10 @@ start_api socialmoe "$HOME/Social_MoE" "main:app" 8020 /tmp/socialmoe_api.log \
     RAY_ADDRESS=local \
     MLFLOW_TRACKING_URI=http://localhost:5000 \
     REDIS_URL=redis://localhost:6379/4
-start_api bvtot  "$HOME/BV-ToT"    "gateway.main:app"   8040 /tmp/bvtot_api.log \
-    MLFLOW_TRACKING_URI=http://localhost:5000 \
-    JAEGER_ENDPOINT=http://localhost:4317 \
-    REDIS_URL=redis://localhost:6379/3 \
-    NEO4J_URI=bolt://localhost:7687
+# BV-ToT runs via Docker (needs worker-node gRPC; USE_VLLM=false = CPU mock)
+log "Starting BV-ToT (Docker CPU-mock mode)..."
+docker compose -f "$HOME/BV-ToT/infra/docker-compose.yml" --env-file "$HOME/BV-ToT/.env" \
+    up -d gateway-node worker-node
 
 # ── 4. Wait briefly and report status ────────────────────────────────────
 sleep 6
