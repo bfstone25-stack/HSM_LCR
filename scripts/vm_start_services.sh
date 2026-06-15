@@ -33,10 +33,9 @@ for i in $(seq 1 18); do
 done
 
 # ── 4. 启动 HSM-LCR API ──────────────────────────────────────────────────
-log "Starting HSM-LCR API on :8010..."
-source .venv/bin/activate
+log "Starting HSM-LCR API on :8000..."
 pkill -f 'uvicorn serving.api' 2>/dev/null || true
-nohup uvicorn serving.api:app --host 0.0.0.0 --port 8010 \
+nohup .venv/bin/python -m uvicorn serving.api:app --host 0.0.0.0 --port 8000 \
     > /tmp/hsm_api.log 2>&1 &
 echo $! > /tmp/hsm_api.pid
 
