@@ -32,8 +32,16 @@ die()  { echo -e "${RED}[error]${NC} $*"; exit 1; }
 log "Installing system packages …"
 sudo apt-get update -qq
 sudo apt-get install -y -qq \
-    git curl wget python3.12 python3.12-venv python3.12-dev \
+    git curl wget software-properties-common \
     build-essential ca-certificates gnupg lsb-release
+
+# Python 3.12 via deadsnakes PPA (not in default Ubuntu 20/22 repos)
+if ! command -v python3.12 &>/dev/null; then
+    log "Adding deadsnakes PPA for Python 3.12 …"
+    sudo add-apt-repository -y ppa:deadsnakes/ppa
+    sudo apt-get update -qq
+fi
+sudo apt-get install -y -qq python3.12 python3.12-venv python3.12-dev
 
 # Docker CE (skip if already installed)
 if ! command -v docker &>/dev/null; then
