@@ -133,7 +133,6 @@ open_tunnel() {
     open "http://localhost:8090"        # Jenkins (all pipelines)
     open "http://localhost:7474"        # Neo4j
     open "http://localhost:9001"        # MinIO console
-    open "http://localhost:8010"        # ChromaDB
     open "http://localhost:9090"        # Prometheus
 
     log "Tunnel running (PID $(cat $PID_FILE)). Ctrl-C or 'bash scripts/dev.sh stop' to quit."
