@@ -32,6 +32,7 @@ FORWARD_PORTS=(
     8010    # ChromaDB
     19530   # Milvus
     5050    # Docker Registry
+    9443    # Portainer Docker UI
     # ── Project APIs ─────────────────────
     8000    # RecurLM / HSM-LCR on :8000 (uvicorn)
     8020    # Social-MoE API
@@ -133,6 +134,7 @@ open_tunnel() {
     open "http://localhost:8090"        # Jenkins (all pipelines)
     open "http://localhost:7474"        # Neo4j
     open "http://localhost:9001"        # MinIO console
+    open "https://localhost:9443"       # Portainer Docker UI
     open "http://localhost:9090"        # Prometheus
 
     log "Tunnel running (PID $(cat $PID_FILE)). Ctrl-C or 'bash scripts/dev.sh stop' to quit."
