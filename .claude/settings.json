@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "Bash(pip3 install *)",
+      "Bash(python3 -m venv .venv)",
+      "Bash(.venv/bin/pip install *)",
+      "Read(//opt/homebrew/**)",
+      "Bash(pyenv versions *)",
+      "Bash(python3.12 -m venv .venv)",
+      "Bash(open /Applications/Docker.app)",
+      "Bash(brew install *)",
+      "Bash(chmod +x /Users/blazefrankstone/Projects/HSM_LCR/scripts/run_demo.sh /Users/blazefrankstone/Projects/HSM_LCR/scripts/ingest.py)",
+      "Bash(brew info *)",
+      "Bash(git checkout *)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Read(//Users/blazefrankstone/Downloads/**)",
+      "Read(//Volumes/**)",
+      "Bash(ls /Users/blazefrankstone/Library/Caches/Homebrew/downloads/ | grep -i docker)",
+      "Read(//Users/blazefrankstone/Library/Caches/Homebrew/downloads/**)",
+      "Bash(rm -f \"/Users/blazefrankstone/Library/Caches/Homebrew/downloads/3f5b4d8cb21c309cac4fa4176052aad44b3836ff48081d4044c77e419fbd8eb0--Docker.dmg.incomplete\" && echo \"cleared\")",
+      "Bash(pkill -f \"brew install\")",
+      "Bash(pkill -f \"docker-desktop\")",
+      "Bash(kill -9 99620 9538 445 10011)",
+      "Bash(rm -f \"/usr/local/var/homebrew/locks/3f5b4d8cb21c309cac4fa4176052aad44b3836ff48081d4044c77e419fbd8eb0--Docker.dmg.incomplete.download.lock\")",
+      "Bash(echo \"brew PID: $!\")"
+    ],
+    "additionalDirectories": [
+      "/Users/blazefrankstone/Library/Caches/Homebrew/downloads"
+    ]
+  }
+}

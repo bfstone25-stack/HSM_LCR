@@ -11,12 +11,32 @@ set -euo pipefail
 
 # ── 配置 ──────────────────────────────────────────────────────────────────────
 VM=blaze-dev-vm
-ZONES=(us-central1-a us-central1-c us-east1-b)   # 按顺序尝试，首选区优先
-PROJECT_DIR_VM="\$HOME/HSM_LCR"
+ZONES=(us-central1-a us-central1-c us-east1-b)
+SHARED_INFRA_DIR="\$HOME/shared-infra"
+HSM_DIR="\$HOME/HSM_LCR"
 PID_FILE=/tmp/hsm_tunnel.pid
 
-# 本地端口 → VM 端口（两边相同）
-FORWARD_PORTS=(8010 5002 3001 7474 16687 9090)
+# 所有需要转发的端口（shared-infra 统一服务 + 各项目 API）
+FORWARD_PORTS=(
+    # ── Shared infra ─────────────────────
+    5000    # MLflow
+    3000    # Grafana
+    9090    # Prometheus
+    16686   # Jaeger
+    8080    # Airflow
+    8090    # Jenkins
+    7474    # Neo4j
+    6379    # Redis
+    9000    # MinIO API
+    9001    # MinIO Console
+    8010    # ChromaDB
+    19530   # Milvus
+    5050    # Docker Registry
+    # ── Project APIs ─────────────────────
+    8000    # RecurLM / HSM-LCR on :8000 (uvicorn)
+    8020    # Social-MoE API
+    8030    # RLS API (mapped from 8080 inside container)
+)
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}▶${NC} $*"; }
@@ -25,14 +45,10 @@ warn() { echo -e "${YELLOW}⚠${NC}  $*"; }
 # ── 工具函数 ──────────────────────────────────────────────────────────────────
 
 find_vm_zone() {
-    # 返回 VM 所在且处于 RUNNING 或 TERMINATED 状态的区
     for z in "${ZONES[@]}"; do
-        status=$(gcloud compute instances describe "$VM" --zone="$z" \
-                     --format='value(status)' 2>/dev/null || true)
-        if [[ -n "$status" ]]; then
-            echo "$z:$status"
-            return
-        fi
+        vm_st=$(gcloud compute instances describe "$VM" --zone="$z" \
+                    --format='value(status)' 2>/dev/null || true)
+        if [[ -n "$vm_st" ]]; then echo "$z:$vm_st"; return; fi
     done
     echo ""
 }
@@ -43,17 +59,16 @@ start_vm() {
     [[ -z "$info" ]] && { warn "VM '$VM' not found in any zone"; exit 1; }
 
     ZONE="${info%%:*}"
-    local status="${info##*:}"
+    local st="${info##*:}"
 
-    if [[ "$status" == "RUNNING" ]]; then
+    if [[ "$st" == "RUNNING" ]]; then
         log "VM already running in $ZONE"
     else
-        log "Starting VM in $ZONE (was $status)..."
+        log "Starting VM in $ZONE (was $st)..."
         gcloud compute instances start "$VM" --zone="$ZONE" --quiet
         log "VM started"
     fi
 
-    # 等 SSH 就绪（最多 60 s）
     log "Waiting for SSH..."
     for i in $(seq 1 12); do
         gcloud compute ssh "$VM" --zone="$ZONE" --command="true" \
@@ -62,7 +77,6 @@ start_vm() {
         sleep 5
     done
 
-    # 获取当前外部 IP（动态 IP 每次开机可能变）
     VM_IP=$(gcloud compute instances describe "$VM" --zone="$ZONE" \
                 --format='get(networkInterfaces[0].accessConfigs[0].natIP)')
     log "VM IP: $VM_IP  zone: $ZONE"
@@ -90,39 +104,36 @@ open_tunnel() {
     echo $! > "$PID_FILE"
 
     echo ""
-    echo "  ┌─────────────────────────────────────────────┐"
-    echo "  │  Boards (open in Mac browser)               │"
-    echo "  │  HSM-LCR API  →  http://localhost:8010      │"
-    echo "  │  MLflow       →  http://localhost:5002      │"
-    echo "  │  Grafana      →  http://localhost:3001      │"
-    echo "  │  Neo4j        →  http://localhost:7474      │"
-    echo "  │  Jaeger       →  http://localhost:16687     │"
-    echo "  │  Prometheus   →  http://localhost:9090      │"
-    echo "  └─────────────────────────────────────────────┘"
+    echo "  ┌──────────────────────────────────────────────────┐"
+    echo "  │  Shared dashboards (one instance per service)    │"
+    echo "  │                                                  │"
+    echo "  │  MLflow      →  http://localhost:5000            │"
+    echo "  │  Grafana     →  http://localhost:3000            │"
+    echo "  │  Jaeger      →  http://localhost:16686           │"
+    echo "  │  Airflow     →  http://localhost:8080            │"
+    echo "  │  Jenkins     →  http://localhost:8090            │"
+    echo "  │  Neo4j       →  http://localhost:7474            │"
+    echo "  │  MinIO       →  http://localhost:9001            │"
+    echo "  │  ChromaDB    →  http://localhost:8010            │"
+    echo "  │  Prometheus  →  http://localhost:9090            │"
+    echo "  │                                                  │"
+    echo "  │  Project APIs                                    │"
+    echo "  │  HSM-LCR     →  http://localhost:8000/docs      │"
+    echo "  │  RecurLM     →  http://localhost:8000            │"
+    echo "  │  RLS         →  http://localhost:8030            │"
+    echo "  │  Social-MoE  →  http://localhost:8020            │"
+    echo "  └──────────────────────────────────────────────────┘"
     echo ""
 
-    # 自动在 Mac 打开所有项目的 dashboards（重复端口只开一次）
-    # ── HSM-LCR ──────────────────────────────────────
-    open "http://localhost:8010/docs"   # HSM-LCR API
-    open "http://localhost:5002"        # HSM-LCR MLflow
-    open "http://localhost:3001"        # HSM-LCR Grafana
-    open "http://localhost:7474"        # HSM-LCR Neo4j
-    open "http://localhost:16687"       # HSM-LCR Jaeger
-    open "http://localhost:8080"        # HSM-LCR Jenkins / RecurLM Airflow
-    # ── RecurLM ──────────────────────────────────────
-    open "http://localhost:8000"        # RecurLM API
-    open "http://localhost:8090"        # RecurLM Jenkins
-    open "http://localhost:5001"        # RecurLM / RLS MLflow
-    open "http://localhost:3000"        # RecurLM / RLS / BV-ToT / Social-MoE Grafana
-    open "http://localhost:16686"       # RecurLM / Social-MoE Jaeger
-    open "http://localhost:5050"        # RecurLM Docker Registry UI
-    # ── RLS ──────────────────────────────────────────
-    open "http://localhost:7475"        # RLS Neo4j
-    open "http://localhost:8001"        # RLS ChromaDB
-    # ── BV-ToT ───────────────────────────────────────
-    open "http://localhost:9001"        # MinIO Console (BV-ToT / RecurLM / Social-MoE)
-    open "http://localhost:5000"        # BV-ToT MLflow
-    # ── Shared ───────────────────────────────────────
+    # 自动在 Mac 打开所有 dashboards
+    open "http://localhost:5000"        # MLflow (all projects)
+    open "http://localhost:3000"        # Grafana (all projects)
+    open "http://localhost:16686"       # Jaeger  (all projects)
+    open "http://localhost:8080"        # Airflow (all DAGs)
+    open "http://localhost:8090"        # Jenkins (all pipelines)
+    open "http://localhost:7474"        # Neo4j
+    open "http://localhost:9001"        # MinIO console
+    open "http://localhost:8010"        # ChromaDB
     open "http://localhost:9090"        # Prometheus
 
     log "Tunnel running (PID $(cat $PID_FILE)). Ctrl-C or 'bash scripts/dev.sh stop' to quit."
@@ -142,11 +153,30 @@ case "${1:-up}" in
     up)
         start_vm
 
-        log "Starting Docker services + API on VM..."
-        run_on_vm "bash $PROJECT_DIR_VM/scripts/vm_start_services.sh"
+        log "Syncing repos on VM..."
+        run_on_vm "
+            # shared-infra: clone if missing, else pull
+            if [ ! -d $SHARED_INFRA_DIR ]; then
+                git clone git@github.com:bfstone25-stack/shared-infra.git $SHARED_INFRA_DIR
+            else
+                git -C $SHARED_INFRA_DIR pull --quiet
+            fi
+
+            # HSM-LCR: pull latest
+            git -C $HSM_DIR pull --quiet
+        "
+
+        log "Starting shared-infra services..."
+        run_on_vm "
+            cd $SHARED_INFRA_DIR
+            [ ! -f .env ] && cp .env.example .env
+            docker compose up -d
+        "
+
+        log "Starting HSM-LCR services + API..."
+        run_on_vm "bash $HSM_DIR/scripts/vm_start_services.sh"
 
         open_tunnel
-        # 前台等待隧道（Ctrl-C 退出）
         trap 'stop_tunnel; log "Tunnel closed."' INT TERM
         wait "$(cat $PID_FILE)" 2>/dev/null || true
         ;;

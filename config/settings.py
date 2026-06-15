@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     MILVUS_COLLECTION_CHAPTERS: str = "chapters"
 
     # ── Storage: Redis (working-memory cache) ─────────────────────────────
-    REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_URL: str = "redis://localhost:6379/0"   # DB 0 = hsm-lcr
 
     # ── Model ──────────────────────────────────────────────────────────────
     EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
 
     # ── Observability ──────────────────────────────────────────────────────
     METRICS_PORT: int = 8001             # Prometheus scrape port
-    OTEL_ENDPOINT: str = "http://jaeger:4317"
+    OTEL_ENDPOINT: str = "http://localhost:4317"   # shared-infra jaeger
     OTEL_SERVICE_NAME: str = "hsm-lcr"
     ENABLE_TRACING: bool = False         # set True when Jaeger is available
 
@@ -54,8 +54,8 @@ class Settings(BaseSettings):
     RAW_DATA_DIR: str = "./data/raw"
 
     # ── Training (MLflow experiment tracking + model registry) ────────────
-    MLFLOW_TRACKING_URI: str = "http://localhost:5002"
-    MLFLOW_EXPERIMENT: str = "hsm-lcr-embedder"
+    MLFLOW_TRACKING_URI: str = "http://localhost:5000"   # shared-infra mlflow
+    MLFLOW_EXPERIMENT: str = "hsm-lcr"
     FINETUNED_MODEL_DIR: str = "./models_store/finetuned-embedder"
 
     class Config:
