@@ -147,6 +147,12 @@ open_tunnel() {
     kubectl port-forward svc/jenkins 8090:8090 -n infra &
     kubectl port-forward svc/neo4j 7474:7474 7687:7687 -n infra &
     kubectl port-forward svc/minio 9001:9001 -n infra &
+    kubectl port-forward svc/neo4j 7474:7474 7687:7687 -n infra &
+    kubectl port-forward svc/airflow 8080:8080 -n infra &
+    kubectl port-forward svc/jenkins 8090:8090 -n infra &
+    kubectl port-forward svc/portainer 9000:9000 -n infra &
+    kubectl port-forward svc/langfuse 3001:3001 -n infra &
+    kubectl port-forward svc/code-server 8443:8443 -n infra &
 
     # project APIs
     kubectl port-forward svc/hsm-lcr 8000:8000 -n ml &
@@ -171,6 +177,12 @@ open_tunnel() {
     echo "  │  Jenkins     →  http://localhost:8090            │"
     echo "  │  Neo4j       →  http://localhost:7474            │"
     echo "  │  MinIO       →  http://localhost:9001            │"
+    echo "  │  Neo4j       →  http://localhost:7474            │"
+    echo "  │  Airflow     →  http://localhost:8080  admin/admin123 │"
+    echo "  │  Jenkins     →  http://localhost:8090            │"
+    echo "  │  Portainer   →  http://localhost:9000            │"
+    echo "  │  Langfuse    →  http://localhost:3001            │"
+    echo "  │  code-server →  http://localhost:8443  pw:blaze2026 │"
     echo "  │                                                  │"
     echo "  │  HSM-LCR     →  http://localhost:8000/docs       │"
     echo "  │  RecurLM     →  http://localhost:8002/docs       │"
@@ -189,6 +201,7 @@ open_tunnel() {
     open "http://localhost:3000"
     open "http://localhost:16686"
     open "http://localhost:9090"
+    open "http://localhost:8443"
 }
 
 # ── 删集群 ────────────────────────────────────────────────────────────────────

@@ -1,0 +1,77 @@
+# ── code-server (VS Code in browser) ─────────────────────────────────────────
+# Cloud-native dev environment: edit code, git commit/push, run kubectl
+# all from the browser. Access at http://localhost:8443
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: code-server-pvc
+  namespace: infra
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: code-server
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: code-server}
+  template:
+    metadata:
+      labels: {app: code-server}
+    spec:
+      serviceAccountName: code-server-sa
+      containers:
+      - name: code-server
+        image: codercom/code-server:latest
+        env:
+        - {name: PASSWORD, value: "blaze2026"}
+        - {name: GIT_AUTHOR_NAME, value: "Blaze Frank Stone"}
+        - {name: GIT_AUTHOR_EMAIL, value: "bfstone25@gmail.com"}
+        - {name: GIT_COMMITTER_NAME, value: "Blaze Frank Stone"}
+        - {name: GIT_COMMITTER_EMAIL, value: "bfstone25@gmail.com"}
+        ports: [{containerPort: 8080}]
+        volumeMounts:
+        - name: workspace
+          mountPath: /home/coder/projects
+        resources:
+          requests: {cpu: "250m", memory: "512Mi"}
+          limits: {cpu: "2", memory: "4Gi"}
+      volumes:
+      - name: workspace
+        persistentVolumeClaim:
+          claimName: code-server-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: code-server
+  namespace: infra
+spec:
+  selector: {app: code-server}
+  ports: [{port: 8443, targetPort: 8080}]
+---
+# ServiceAccount with cluster-admin for kubectl access inside code-server
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: code-server-sa
+  namespace: infra
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: code-server-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: ServiceAccount
+  name: code-server-sa
+  namespace: infra
