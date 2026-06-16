@@ -10,6 +10,80 @@ SOCIAL_MOE_MODEL="${SOCIAL_MOE_MODEL:-TinyLlama/TinyLlama-1.1B-Chat-v1.0}"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
+TORCH_GPU="torch --index-url https://download.pytorch.org/whl/cu121"
+
+setup_venv() {
+    local name=$1 dir=$2
+    shift 2
+    # extra install commands passed as args (e.g. for torch override)
+    if [[ -f "$dir/.venv/bin/uvicorn" ]]; then
+        log "  $name: venv OK (skipping)"
+        return
+    fi
+    log "  $name: creating venv + installing deps..."
+    cd "$dir"
+    python3.12 -m venv .venv
+    .venv/bin/pip install --quiet --upgrade pip setuptools wheel
+
+    # install torch with CUDA first (overrides CPU-only torch in requirements)
+    .venv/bin/pip install --quiet $TORCH_GPU transformers accelerate
+
+    # install project requirements (ignore errors from optional extras)
+    if [[ -f requirements.txt ]]; then
+        .venv/bin/pip install --quiet -r requirements.txt 2>&1 \
+            | grep -v "^Collecting\|^Downloading\|^Installing\|^Using\|already satisfied" || true
+    fi
+
+    # run any extra setup commands passed in
+    for cmd in "$@"; do
+        eval "$cmd" || true
+    done
+    log "  $name: done"
+}
+
+patch_pydantic() {
+    local site_pkg
+    site_pkg=$("$1/.venv/bin/python" -c "import site; print(site.getsitepackages()[0])" 2>/dev/null)
+    local target="$site_pkg/pydantic/v1/typing.py"
+    if [[ -f "$target" ]] && grep -q "_evaluate(globalns, localns)" "$target"; then
+        sed -i 's/_evaluate(globalns, localns)/_evaluate(globalns, localns, frozenset(), recursive_guard=frozenset())/g' "$target"
+        log "  pydantic v1 patch applied in $1"
+    fi
+}
+
+setup_all_venvs() {
+    log "Setting up project venvs (first run ~10-20 min, subsequent runs instant)..."
+
+    setup_venv hsm    "$HOME/HSM_LCR"
+    setup_venv recurlm "$HOME/RecurLM"
+    setup_venv rls    "$HOME/RLS"
+
+    # Social-MoE: airflow conflicts with torch, install separately
+    if [[ ! -f "$HOME/Social_MoE/.venv/bin/uvicorn" ]]; then
+        log "  socialmoe: creating venv + installing deps..."
+        cd "$HOME/Social_MoE"
+        python3.12 -m venv .venv
+        .venv/bin/pip install --quiet --upgrade pip setuptools wheel
+        .venv/bin/pip install --quiet $TORCH_GPU transformers accelerate
+        .venv/bin/pip install --quiet -r requirements.txt \
+            --ignore-requires-python 2>&1 \
+            | grep -v "^Collecting\|^Downloading\|^Installing\|^Using\|already satisfied" || true
+        log "  socialmoe: done"
+    else
+        log "  socialmoe: venv OK (skipping)"
+    fi
+
+    setup_venv bvtot  "$HOME/BV-ToT" \
+        ".venv/bin/pip install --quiet grpcio grpcio-tools 2>&1 | grep -v '^Collecting\|^Down'"
+
+    # Apply pydantic v1 patch to projects that need it
+    for proj in BV-ToT Social_MoE; do
+        patch_pydantic "$HOME/$proj"
+    done
+
+    log "All venvs ready"
+}
+
 start_api() {
     local name=$1 dir=$2 module=$3 port=$4 logfile=$5
     shift 5
@@ -28,6 +102,9 @@ log "GPU status:"
 nvidia-smi --query-gpu=name,memory.total,driver_version \
     --format=csv,noheader 2>/dev/null \
     || log "WARNING: nvidia-smi not available"
+
+# ── Setup venvs (idempotent) ──────────────────────────────────────────────────
+setup_all_venvs
 
 # ── HSM-LCR docker services (etcd + milvus) ──────────────────────────────────
 log "Starting HSM-LCR Docker services..."
@@ -96,7 +173,7 @@ start_api bvtot "$HOME/BV-ToT" "gateway.main:app" 8040 /tmp/bvtot_api.log \
 # ── 状态汇报 ──────────────────────────────────────────────────────────────────
 sleep 8
 log "=== API status ==="
-for entry in "HSM-LCR:8000" "RecurLM:8001" "RLS:8030" "Social-MoE:8020" "BV-ToT:8040"; do
+for entry in "HSM-LCR:8000" "RecurLM:8002" "RLS:8030" "Social-MoE:8020" "BV-ToT:8040"; do
     name="${entry%%:*}"
     port="${entry##*:}"
     if ss -tlnp 2>/dev/null | grep -q ":$port "; then

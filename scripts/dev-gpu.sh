@@ -12,7 +12,7 @@ set -euo pipefail
 
 # ── 配置 ──────────────────────────────────────────────────────────────────────
 VM=blaze-gpu-vm
-ZONE=us-central1-a
+ZONE=""  # auto-probed below
 MACHINE_TYPE=g2-standard-4      # 1x L4 24GB VRAM, 4 CPU, 16GB RAM
 DISK_SIZE=100GB
 PROJECT=$(gcloud config get-value project)
@@ -20,6 +20,7 @@ PROJECT=$(gcloud config get-value project)
 SHARED_INFRA_DIR="\$HOME/shared-infra"
 HSM_DIR="\$HOME/HSM_LCR"
 PID_FILE=/tmp/gpu_tunnel.pid
+LOCAL_PROJECTS_DIR="$HOME/Projects"  # Mac-side project root for rsync
 
 # TinyLlama 先测流程，上GPU后改成正式模型只需改这里
 BACKBONE_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
@@ -42,14 +43,65 @@ GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}▶${NC} $*"; }
 warn() { echo -e "${YELLOW}⚠${NC}  $*"; }
 
+# ── 探测可用Zone ──────────────────────────────────────────────────────────────
+probe_zone() {
+    local candidates=(
+        us-central1-a us-central1-b us-central1-c us-central1-f
+        us-east1-b us-east1-c
+        us-west4-a us-west4-b
+        europe-west4-a europe-west4-b
+        asia-southeast1-a asia-southeast1-b
+    )
+    log "Auto-probing zones for L4 Spot availability..."
+    for z in "${candidates[@]}"; do
+        if gcloud compute instances create "probe-l4-$$" \
+            --zone="$z" \
+            --machine-type="$MACHINE_TYPE" \
+            --accelerator="type=nvidia-l4,count=1" \
+            --maintenance-policy=TERMINATE \
+            --provisioning-model=SPOT \
+            --instance-termination-action=STOP \
+            --boot-disk-size=10GB \
+            --image-family=ubuntu-2204-lts \
+            --image-project=ubuntu-os-cloud \
+            --quiet 2>/dev/null; then
+            gcloud compute instances delete "probe-l4-$$" --zone="$z" --quiet 2>/dev/null || true
+            log "Zone with L4 Spot capacity: $z"
+            ZONE="$z"
+            return 0
+        fi
+    done
+    echo "ERROR: No L4 Spot capacity found in any zone. Try later."
+    exit 1
+}
+
 # ── 创建 VM ───────────────────────────────────────────────────────────────────
 create_vm() {
-    if gcloud compute instances describe "$VM" --zone="$ZONE" &>/dev/null; then
-        log "VM $VM already exists"
-        return
+    # Find an existing VM in any zone if ZONE not set
+    if [[ -z "$ZONE" ]]; then
+        existing=$(gcloud compute instances list --filter="name=$VM" \
+            --format='value(zone)' 2>/dev/null | head -1)
+        if [[ -n "$existing" ]]; then
+            ZONE="$existing"
+            log "Found existing VM in zone: $ZONE"
+        else
+            probe_zone
+        fi
     fi
 
-    log "Creating L4 Spot VM: $VM ($MACHINE_TYPE, $ZONE)..."
+    if gcloud compute instances describe "$VM" --zone="$ZONE" &>/dev/null; then
+        local status
+        status=$(gcloud compute instances describe "$VM" --zone="$ZONE" --format='value(status)')
+        if [[ "$status" == "TERMINATED" ]]; then
+            log "VM exists but is TERMINATED. Starting it..."
+            gcloud compute instances start "$VM" --zone="$ZONE" --quiet
+            sleep 15
+        else
+            log "VM $VM already exists and is $status"
+            return
+        fi
+    else
+        log "Creating L4 Spot VM: $VM ($MACHINE_TYPE, $ZONE)..."
     gcloud compute instances create "$VM" \
         --zone="$ZONE" \
         --machine-type="$MACHINE_TYPE" \
@@ -75,54 +127,56 @@ create_vm() {
         sleep 10
     done
 
-    log "Installing NVIDIA drivers + Docker + Python..."
-    run_on_vm "
-        # NVIDIA driver
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq \
-            linux-headers-\$(uname -r) \
-            nvidia-driver-535 \
-            nvidia-cuda-toolkit
+        log "Installing NVIDIA drivers + Docker + Python..."
+        run_on_vm "
+            # NVIDIA driver
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq \
+                linux-headers-\$(uname -r) \
+                nvidia-driver-535 \
+                nvidia-cuda-toolkit
 
-        # Docker
-        curl -fsSL https://get.docker.com | sudo sh
-        sudo usermod -aG docker \$USER
-        sudo systemctl enable --now docker
+            # Docker
+            curl -fsSL https://get.docker.com | sudo sh
+            sudo usermod -aG docker \$USER
+            sudo systemctl enable --now docker
 
-        # NVIDIA Container Toolkit
-        distribution=\$(. /etc/os-release; echo \$ID\$VERSION_ID)
-        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-            | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-        curl -fsSL https://nvidia.github.io/libnvidia-container/\$distribution/libnvidia-container.list \
-            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-            | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq nvidia-container-toolkit
-        sudo nvidia-ctk runtime configure --runtime=docker
-        sudo systemctl restart docker
+            # NVIDIA Container Toolkit
+            distribution=\$(. /etc/os-release; echo \$ID\$VERSION_ID)
+            curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+                | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+            curl -fsSL https://nvidia.github.io/libnvidia-container/\$distribution/libnvidia-container.list \
+                | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+                | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq nvidia-container-toolkit
+            sudo nvidia-ctk runtime configure --runtime=docker
+            sudo systemctl restart docker
 
-        # Python 3.12
-        sudo add-apt-repository -y ppa:deadsnakes/ppa
-        sudo apt-get install -y -qq python3.12 python3.12-venv
+            # Python 3.12
+            sudo add-apt-repository -y ppa:deadsnakes/ppa
+            sudo apt-get install -y -qq python3.12 python3.12-venv
 
-        # SSH key for GitHub
-        test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''
-        echo '--- Add this SSH key to GitHub if not already added ---'
-        cat ~/.ssh/id_ed25519.pub
-    "
+            # SSH key for GitHub
+            test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''
+            echo '--- Add this SSH key to GitHub if not already added ---'
+            cat ~/.ssh/id_ed25519.pub
 
-    log "Rebooting for driver activation..."
-    gcloud compute instances stop "$VM" --zone="$ZONE" --quiet
-    gcloud compute instances start "$VM" --zone="$ZONE" --quiet
-    sleep 30
-    for i in $(seq 1 12); do
-        gcloud compute ssh "$VM" --zone="$ZONE" \
-            --command="nvidia-smi -L" \
-            --ssh-flag="-o ConnectTimeout=5 -o StrictHostKeyChecking=no" \
-            2>/dev/null && break
-        sleep 10
-    done
-    log "GPU VM ready"
+            # Reboot without releasing the Spot slot
+            sudo reboot
+        " || true  # reboot disconnects SSH, ignore exit code
+
+        log "Waiting for VM to come back after reboot (driver activation)..."
+        sleep 60
+        for i in $(seq 1 24); do
+            gcloud compute ssh "$VM" --zone="$ZONE" \
+                --command="nvidia-smi -L" \
+                --ssh-flag="-o ConnectTimeout=10 -o StrictHostKeyChecking=no" \
+                2>/dev/null && break
+            sleep 10
+        done
+        log "GPU VM ready"
+    fi
 }
 
 # ── 工具函数 ──────────────────────────────────────────────────────────────────
@@ -190,21 +244,38 @@ stop_tunnel() {
     fi
 }
 
+# ── rsync本地代码到VM ─────────────────────────────────────────────────────────
+sync_repos() {
+    local vm_ip
+    vm_ip=$(gcloud compute instances describe "$VM" --zone="$ZONE" \
+        --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
+    local ssh_key="$HOME/.ssh/google_compute_engine"
+    local ssh_opt="-o StrictHostKeyChecking=no -o ConnectTimeout=10"
+    local user="$USER"
+
+    log "Rsyncing project repos to GPU VM ($vm_ip)..."
+    for repo in shared-infra HSM_LCR RecurLM RLS Social_MoE BV-ToT; do
+        local local_path="$LOCAL_PROJECTS_DIR/$repo"
+        [[ -d "$local_path" ]] || { warn "Missing local dir: $local_path — skipping"; continue; }
+        log "  → $repo"
+        rsync -az --delete \
+            --exclude='.venv' --exclude='__pycache__' \
+            --exclude='*.pyc' --exclude='.git' \
+            --exclude='*.egg-info' \
+            -e "ssh -i $ssh_key $ssh_opt" \
+            "$local_path/" \
+            "$user@$vm_ip:~/$repo/" 2>&1
+    done
+    log "Repos synced"
+}
+
 # ── 启动所有服务 ──────────────────────────────────────────────────────────────
 start_services() {
-    log "Syncing repos on GPU VM..."
-    run_on_vm "
-        if [ ! -d $SHARED_INFRA_DIR ]; then
-            git clone git@github.com:bfstone25-stack/shared-infra.git $SHARED_INFRA_DIR
-        else
-            git -C $SHARED_INFRA_DIR pull --quiet
-        fi
-        git -C $HSM_DIR pull --quiet
-    "
+    sync_repos
 
     log "Starting shared-infra..."
     run_on_vm "
-        cd $SHARED_INFRA_DIR
+        cd ~/shared-infra
         [ ! -f .env ] && cp .env.example .env
         docker compose up -d
     "
@@ -219,7 +290,7 @@ start_services() {
 
     log "Starting GPU project APIs..."
     gcloud compute scp \
-        "$HOME/Projects/HSM_LCR/scripts/vm_start_services_gpu.sh" \
+        "$LOCAL_PROJECTS_DIR/HSM_LCR/scripts/vm_start_services_gpu.sh" \
         "$VM:/tmp/vm_start_services_gpu.sh" \
         --zone="$ZONE" 2>&1
 
