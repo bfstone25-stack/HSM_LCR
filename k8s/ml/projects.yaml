@@ -191,19 +191,24 @@ spec:
         - "--max-model-len"
         - "512"
         - "--enforce-eager"
-        - "--device"
-        - "cpu"
         - "--port"
         - "8081"
         ports: [{containerPort: 8081}]
         env:
         - {name: HUGGING_FACE_HUB_TOKEN, value: ""}
+        - {name: VLLM_TARGET_DEVICE, value: "cuda"}
+        resources:
+          requests:
+            cpu: "2"
+            memory: "8Gi"
+            nvidia.com/gpu: "1"
+          limits:
+            cpu: "4"
+            memory: "16Gi"
+            nvidia.com/gpu: "1"
         volumeMounts:
         - name: hf-cache
           mountPath: /root/.cache/huggingface
-        resources:
-          requests: {cpu: "250m", memory: "512Mi"}
-          limits: {cpu: "2", memory: "6Gi"}
       volumes:
       - name: hf-cache
         persistentVolumeClaim:

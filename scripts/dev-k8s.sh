@@ -38,7 +38,7 @@ create_cluster() {
         return
     fi
 
-    log "Creating GKE cluster: $CLUSTER (free zonal, $ZONE, NAP enabled)..."
+    log "Creating GKE cluster: $CLUSTER ($ZONE, NAP enabled, L4 Spot GPU)..."
     gcloud container clusters create "$CLUSTER" \
         --zone="$ZONE" \
         --num-nodes=1 \
@@ -50,12 +50,13 @@ create_cluster() {
         --enable-autoprovisioning \
         --max-cpu=32 \
         --max-memory=128 \
+        --max-accelerator=type=nvidia-l4,count=1 \
         --autoprovisioning-scopes=https://www.googleapis.com/auth/cloud-platform \
         --no-enable-autoupgrade \
         --quiet
 
-    # NAP handles GPU nodes automatically — no need to pre-create T4 pool.
-    # When vllm-server pods request nvidia.com/gpu, NAP provisions a T4 Spot node on demand.
+    # NAP auto-provisions L4 Spot nodes (g2-standard-4) when vllm-server requests nvidia.com/gpu.
+    # L4 quota: 1 PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1.
 
     gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
 
