@@ -43,7 +43,9 @@ done
 
 # ── 3. All 5 project APIs ────────────────────────────────────────────────
 start_api hsm    "$HOME/HSM_LCR"    "serving.api:app"    8000 /tmp/hsm_api.log
-start_api recurlm "$HOME/RecurLM"   "app.main:app"       8001 /tmp/recurlm_api.log
+start_api recurlm "$HOME/RecurLM"   "app.main:app"       8002 /tmp/recurlm_api.log \
+    RAY_ADDRESS=local \
+    METRICS_PORT=8003
 start_api rls    "$HOME/RLS"        "app.main:app"       8030 /tmp/rls_api.log
 start_api socialmoe "$HOME/Social_MoE" "main:app" 8020 /tmp/socialmoe_api.log \
     RAY_ADDRESS=local \

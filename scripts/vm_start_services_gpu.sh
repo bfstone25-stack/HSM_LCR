@@ -51,10 +51,11 @@ start_api hsm "$HOME/HSM_LCR" "serving.api:app" 8000 /tmp/hsm_api.log \
     OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 
 # RecurLM :8001 — Titans++ with backbone LLM
-start_api recurlm "$HOME/RecurLM" "app.main:app" 8001 /tmp/recurlm_api.log \
+start_api recurlm "$HOME/RecurLM" "app.main:app" 8002 /tmp/recurlm_api.log \
     BACKBONE_MODEL="$BACKBONE_MODEL" \
     NUM_GPUS_PER_REPLICA=1 \
     RAY_ADDRESS=local \
+    METRICS_PORT=8003 \
     MLFLOW_TRACKING_URI=http://localhost:5000 \
     MLFLOW_EXPERIMENT=recurlm
 

@@ -34,9 +34,12 @@ FORWARD_PORTS=(
     5050    # Docker Registry
     9443    # Portainer Docker UI
     # ── Project APIs ─────────────────────
-    8000    # RecurLM / HSM-LCR on :8000 (uvicorn)
+    8000    # HSM-LCR API
+    8002    # RecurLM API
+    8003    # RecurLM metrics
     8020    # Social-MoE API
-    8030    # RLS API (mapped from 8080 inside container)
+    8030    # RLS API
+    8040    # BV-ToT gateway
 )
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
