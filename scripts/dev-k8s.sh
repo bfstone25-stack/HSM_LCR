@@ -38,31 +38,34 @@ create_cluster() {
         return
     fi
 
-    log "Creating GKE cluster: $CLUSTER (free zonal, $ZONE)..."
+    log "Creating GKE cluster: $CLUSTER (free zonal, $ZONE, NAP enabled)..."
     gcloud container clusters create "$CLUSTER" \
         --zone="$ZONE" \
         --num-nodes=1 \
-        --machine-type=e2-medium \
+        --machine-type=e2-standard-2 \
         --disk-size=50GB \
+        --enable-autoscaling \
+        --min-nodes=1 \
+        --max-nodes=5 \
+        --enable-autoprovisioning \
+        --max-cpu=32 \
+        --max-memory=128 \
+        --autoprovisioning-scopes=https://www.googleapis.com/auth/cloud-platform \
         --no-enable-autoupgrade \
         --quiet
 
-    log "Adding T4 Spot node pool ($NODE_POOL)..."
-    gcloud container node-pools create "$NODE_POOL" \
-        --cluster="$CLUSTER" \
-        --zone="$ZONE" \
-        --num-nodes=2 \
-        --machine-type=n1-standard-4 \
-        --accelerator="type=nvidia-tesla-t4,count=1" \
-        --spot \
-        --disk-size=100GB \
-        --disk-type=pd-ssd \
-        --quiet
+    # NAP handles GPU nodes automatically — no need to pre-create T4 pool.
+    # When vllm-server pods request nvidia.com/gpu, NAP provisions a T4 Spot node on demand.
 
     gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
 
     log "Installing NVIDIA device plugin..."
-    kubectl apply -f https://raw.githubusercontent.com/GoogleCloudPlatform/container-engine-accelerators/master/nvidia-device-plugin.yaml
+    kubectl apply -f https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/v0.14.1/nvidia-device-plugin.yml
+
+    log "Installing KEDA (event-driven autoscaler)..."
+    helm repo add kedacore https://kedacore.github.io/charts --force-update 2>/dev/null
+    helm repo update
+    helm upgrade --install keda kedacore/keda --namespace keda --create-namespace --wait
 
     log "Cluster ready"
 }
@@ -114,6 +117,9 @@ deploy() {
         sed "s|IMAGE_TAG|${TAG}|g; s|REGISTRY|${REGISTRY}|g; s|VLLM_MODEL_PLACEHOLDER|${VLLM_MODEL}|g" "$f" \
             | kubectl apply -f - 2>&1
     done
+
+    log "Deploying KEDA ScaledObjects..."
+    kubectl apply -f "$MANIFESTS_DIR/keda/" 2>&1
 
     log "Waiting for pods to be ready..."
     kubectl rollout status deployment/hsm-lcr -n ml --timeout=300s || true

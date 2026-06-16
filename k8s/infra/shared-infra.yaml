@@ -75,9 +75,7 @@ spec:
       containers:
       - name: mlflow
         image: ghcr.io/mlflow/mlflow:v2.14.1
-        command: ["mlflow", "server",
-          "--backend-store-uri", "postgresql://admin:password@postgres:5432/mlflow",
-          "--host", "0.0.0.0", "--port", "5000"]
+        command: ["sh", "-c", "pip install psycopg2-binary -q && mlflow server --backend-store-uri postgresql://admin:password@postgres:5432/mlflow --host 0.0.0.0 --port 5000"]
         ports: [{containerPort: 5000}]
 ---
 apiVersion: v1
@@ -326,3 +324,206 @@ metadata:
 spec:
   selector: {app: etcd}
   ports: [{port: 2379}]
+---
+# ── Neo4j ──────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neo4j
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: neo4j}
+  template:
+    metadata:
+      labels: {app: neo4j}
+    spec:
+      containers:
+      enableServiceLinks: false
+      containers:
+      - name: neo4j
+        image: neo4j:5-community
+        env:
+        - {name: NEO4J_AUTH, value: "neo4j/password"}
+        - {name: NEO4J_server_config_strict__validation_enabled, value: "false"}
+        ports:
+        - {containerPort: 7474, name: http}
+        - {containerPort: 7687, name: bolt}
+        resources:
+          requests: {cpu: "250m", memory: "512Mi"}
+          limits: {cpu: "2", memory: "4Gi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j
+  namespace: infra
+spec:
+  selector: {app: neo4j}
+  ports:
+  - {name: http, port: 7474}
+  - {name: bolt, port: 7687}
+---
+# ── Airflow ────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: airflow}
+  template:
+    metadata:
+      labels: {app: airflow}
+    spec:
+      containers:
+      - name: airflow
+        image: apache/airflow:2.9.1
+        command: ["sh", "-c", "airflow db init && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true && airflow webserver & airflow scheduler"]
+        env:
+        - {name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor}
+        - {name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, value: "postgresql+psycopg2://admin:password@postgres.infra.svc.cluster.local:5432/airflow"}
+        - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "false"}
+        - {name: AIRFLOW__WEBSERVER__SECRET_KEY, value: "blaze-airflow-secret-2026"}
+        ports: [{containerPort: 8080}]
+        resources:
+          requests: {cpu: "250m", memory: "512Mi"}
+          limits: {cpu: "2", memory: "4Gi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow
+  namespace: infra
+spec:
+  selector: {app: airflow}
+  ports: [{port: 8080}]
+---
+# ── Jenkins ────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jenkins
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: jenkins}
+  template:
+    metadata:
+      labels: {app: jenkins}
+    spec:
+      containers:
+      - name: jenkins
+        image: jenkins/jenkins:lts-jdk21
+        ports:
+        - {containerPort: 8080, name: http}
+        - {containerPort: 50000, name: agent}
+        env:
+        - {name: JAVA_OPTS, value: "-Djenkins.install.runSetupWizard=false"}
+        resources:
+          requests: {cpu: "250m", memory: "512Mi"}
+          limits: {cpu: "2", memory: "4Gi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jenkins
+  namespace: infra
+spec:
+  selector: {app: jenkins}
+  ports:
+  - {name: http, port: 8090, targetPort: 8080}
+  - {name: agent, port: 50000}
+---
+# ── Portainer ──────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portainer
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: portainer}
+  template:
+    metadata:
+      labels: {app: portainer}
+    spec:
+      serviceAccountName: portainer-sa
+      containers:
+      - name: portainer
+        image: portainer/portainer-ce:latest
+        ports:
+        - {containerPort: 9000, name: http}
+        resources:
+          requests: {cpu: "100m", memory: "128Mi"}
+          limits: {cpu: "1", memory: "1Gi"}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: portainer-sa
+  namespace: infra
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: portainer-crb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: ServiceAccount
+  name: portainer-sa
+  namespace: infra
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portainer
+  namespace: infra
+spec:
+  selector: {app: portainer}
+  ports: [{name: http, port: 9000}]
+---
+# ── Langfuse (LangGraph/LLM observability) ────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: langfuse
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: langfuse}
+  template:
+    metadata:
+      labels: {app: langfuse}
+    spec:
+      containers:
+      - name: langfuse
+        image: langfuse/langfuse:2
+        env:
+        - {name: DATABASE_URL, value: "postgresql://admin:password@postgres.infra.svc.cluster.local:5432/langfuse"}
+        - {name: NEXTAUTH_URL, value: "http://localhost:3001"}
+        - {name: NEXTAUTH_SECRET, value: "blaze-langfuse-secret-2026"}
+        - {name: SALT, value: "blaze-langfuse-salt-2026"}
+        - {name: TELEMETRY_ENABLED, value: "false"}
+        ports: [{containerPort: 3000}]
+        resources:
+          requests: {cpu: "250m", memory: "512Mi"}
+          limits: {cpu: "2", memory: "4Gi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse
+  namespace: infra
+spec:
+  selector: {app: langfuse}
+  ports: [{port: 3001, targetPort: 3000}]
