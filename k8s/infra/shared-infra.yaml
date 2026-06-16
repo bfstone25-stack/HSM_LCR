@@ -1,0 +1,328 @@
+# ── Redis ─────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis}
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports: [{containerPort: 6379}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: infra
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]
+---
+# ── Postgres ───────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        env:
+        - {name: POSTGRES_USER, value: admin}
+        - {name: POSTGRES_PASSWORD, value: password}
+        - {name: POSTGRES_DB, value: mlflow}
+        ports: [{containerPort: 5432}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: infra
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+# ── MLflow ─────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mlflow}
+  template:
+    metadata:
+      labels: {app: mlflow}
+    spec:
+      containers:
+      - name: mlflow
+        image: ghcr.io/mlflow/mlflow:v2.14.1
+        command: ["mlflow", "server",
+          "--backend-store-uri", "postgresql://admin:password@postgres:5432/mlflow",
+          "--host", "0.0.0.0", "--port", "5000"]
+        ports: [{containerPort: 5000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: infra
+spec:
+  selector: {app: mlflow}
+  ports: [{port: 5000}]
+---
+# ── Prometheus ─────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: infra
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    scrape_configs:
+      - job_name: hsm-lcr
+        static_configs:
+          - targets: ["hsm-lcr.ml.svc.cluster.local:8001"]
+            labels: {project: hsm-lcr}
+      - job_name: recurlm
+        static_configs:
+          - targets: ["recurlm.ml.svc.cluster.local:8003"]
+            labels: {project: recurlm}
+      - job_name: rls
+        static_configs:
+          - targets: ["rls.ml.svc.cluster.local:8030"]
+            labels: {project: rls}
+        metrics_path: /metrics
+      - job_name: bvtot
+        static_configs:
+          - targets: ["bvtot-gateway.ml.svc.cluster.local:8040"]
+            labels: {project: bvtot}
+        metrics_path: /metrics
+      - job_name: social-moe
+        static_configs:
+          - targets: ["social-moe.ml.svc.cluster.local:8020"]
+            labels: {project: social-moe}
+        metrics_path: /metrics
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      containers:
+      - name: prometheus
+        image: prom/prometheus:v2.51.0
+        args: ["--config.file=/etc/prometheus/prometheus.yml"]
+        ports: [{containerPort: 9090}]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/prometheus
+      volumes:
+      - name: config
+        configMap:
+          name: prometheus-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: infra
+spec:
+  selector: {app: prometheus}
+  ports: [{port: 9090}]
+---
+# ── Grafana ────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: grafana}
+  template:
+    metadata:
+      labels: {app: grafana}
+    spec:
+      containers:
+      - name: grafana
+        image: grafana/grafana:10.4.0
+        env:
+        - {name: GF_SECURITY_ADMIN_PASSWORD, value: admin}
+        ports: [{containerPort: 3000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: infra
+spec:
+  selector: {app: grafana}
+  ports: [{port: 3000}]
+---
+# ── Jaeger ─────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: jaeger}
+  template:
+    metadata:
+      labels: {app: jaeger}
+    spec:
+      containers:
+      - name: jaeger
+        image: jaegertracing/all-in-one:1.56
+        ports:
+        - {containerPort: 16686}
+        - {containerPort: 4317}
+        - {containerPort: 4318}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: infra
+spec:
+  selector: {app: jaeger}
+  ports:
+  - {name: ui, port: 16686}
+  - {name: grpc, port: 4317}
+  - {name: http, port: 4318}
+---
+# ── MinIO ──────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: minio}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      containers:
+      - name: minio
+        image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+        command: ["minio", "server", "/data", "--console-address", ":9001"]
+        env:
+        - {name: MINIO_ROOT_USER, value: minioadmin}
+        - {name: MINIO_ROOT_PASSWORD, value: minioadmin}
+        ports:
+        - {containerPort: 9000}
+        - {containerPort: 9001}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: infra
+spec:
+  selector: {app: minio}
+  ports:
+  - {name: api, port: 9000}
+  - {name: console, port: 9001}
+---
+# ── Milvus (standalone) ────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: milvus
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: milvus}
+  template:
+    metadata:
+      labels: {app: milvus}
+    spec:
+      containers:
+      - name: milvus
+        image: milvusdb/milvus:v2.4.4
+        command: ["milvus", "run", "standalone"]
+        env:
+        - {name: ETCD_ENDPOINTS, value: "etcd:2379"}
+        - {name: MINIO_ADDRESS, value: "minio:9000"}
+        ports:
+        - {containerPort: 19530}
+        - {containerPort: 9091}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: milvus
+  namespace: infra
+spec:
+  selector: {app: milvus}
+  ports:
+  - {name: grpc, port: 19530}
+  - {name: health, port: 9091}
+---
+# ── etcd (for Milvus) ─────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: etcd
+  namespace: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: etcd}
+  template:
+    metadata:
+      labels: {app: etcd}
+    spec:
+      containers:
+      - name: etcd
+        image: quay.io/coreos/etcd:v3.5.5
+        command:
+        - etcd
+        - --advertise-client-urls=http://0.0.0.0:2379
+        - --listen-client-urls=http://0.0.0.0:2379
+        ports: [{containerPort: 2379}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd
+  namespace: infra
+spec:
+  selector: {app: etcd}
+  ports: [{port: 2379}]

@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# scripts/dev-k8s.sh — 一键建立 T4 GKE 集群，跑通5个项目，用完删集群
+#
+# 用法:
+#   bash scripts/dev-k8s.sh up       # 建集群 + 构建镜像 + 部署 + 开tunnel
+#   bash scripts/dev-k8s.sh build    # 仅构建并push镜像
+#   bash scripts/dev-k8s.sh deploy   # 集群已存在时重新部署
+#   bash scripts/dev-k8s.sh tunnel   # 仅开port-forward tunnel
+#   bash scripts/dev-k8s.sh down     # 删集群（节点全释放）
+#   bash scripts/dev-k8s.sh status   # 查看所有pod状态
+
+set -euo pipefail
+
+# ── 配置 ──────────────────────────────────────────────────────────────────────
+PROJECT=$(gcloud config get-value project)
+REGION=us-central1
+ZONE=us-central1-a
+CLUSTER=blaze-k8s
+NODE_POOL=t4-spot-pool
+REGISTRY="${REGION}-docker.pkg.dev/${PROJECT}/gpu-ml"
+LOCAL_PROJECTS="$HOME/Projects"
+
+# 模型（测试用TinyLlama，正式用DeepSeek等）
+VLLM_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+# 镜像tag
+TAG=$(date +%Y%m%d-%H%M)
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log()  { echo -e "${GREEN}▶${NC} $*"; }
+warn() { echo -e "${YELLOW}⚠${NC}  $*"; }
+
+# ── 建GKE集群 ────────────────────────────────────────────────────────────────
+create_cluster() {
+    if gcloud container clusters describe "$CLUSTER" --zone="$ZONE" &>/dev/null; then
+        log "Cluster $CLUSTER already exists"
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+        return
+    fi
+
+    log "Creating GKE cluster: $CLUSTER (free zonal, $ZONE)..."
+    gcloud container clusters create "$CLUSTER" \
+        --zone="$ZONE" \
+        --num-nodes=1 \
+        --machine-type=e2-medium \
+        --disk-size=50GB \
+        --no-enable-autoupgrade \
+        --quiet
+
+    log "Adding T4 Spot node pool ($NODE_POOL)..."
+    gcloud container node-pools create "$NODE_POOL" \
+        --cluster="$CLUSTER" \
+        --zone="$ZONE" \
+        --num-nodes=2 \
+        --machine-type=n1-standard-4 \
+        --accelerator="type=nvidia-tesla-t4,count=1" \
+        --spot \
+        --disk-size=100GB \
+        --disk-type=pd-ssd \
+        --quiet
+
+    gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+
+    log "Installing NVIDIA device plugin..."
+    kubectl apply -f https://raw.githubusercontent.com/GoogleCloudPlatform/container-engine-accelerators/master/nvidia-device-plugin.yaml
+
+    log "Cluster ready"
+}
+
+# ── 构建并push镜像 ────────────────────────────────────────────────────────────
+build_images() {
+    log "Authenticating to Artifact Registry..."
+    gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+    declare -A BUILDS=(
+        ["hsm-lcr"]="$LOCAL_PROJECTS/HSM_LCR"
+        ["recurlm"]="$LOCAL_PROJECTS/RecurLM"
+        ["rls"]="$LOCAL_PROJECTS/RLS"
+        ["social-moe"]="$LOCAL_PROJECTS/Social_MoE"
+        ["bvtot-gateway"]="$LOCAL_PROJECTS/BV-ToT:gateway/Dockerfile"
+        ["bvtot-worker"]="$LOCAL_PROJECTS/BV-ToT:worker/Dockerfile"
+    )
+
+    for name in "${!BUILDS[@]}"; do
+        entry="${BUILDS[$name]}"
+        ctx="${entry%%:*}"
+        dockerfile_arg=""
+        if [[ "$entry" == *:* ]]; then
+            df="${entry##*:}"
+            dockerfile_arg="-f $ctx/$df"
+        fi
+        img="${REGISTRY}/${name}:${TAG}"
+        log "Building $name → $img"
+        docker build $dockerfile_arg -t "$img" "$ctx" 2>&1
+        docker push "$img" 2>&1
+        log "$name pushed"
+    done
+
+    # Save TAG for deploy step
+    echo "$TAG" > /tmp/k8s_image_tag
+    log "All images pushed with tag: $TAG"
+}
+
+# ── 部署到K8s ─────────────────────────────────────────────────────────────────
+deploy() {
+    TAG=${TAG:-$(cat /tmp/k8s_image_tag 2>/dev/null || echo "latest")}
+    log "Deploying with image tag: $TAG"
+
+    MANIFESTS_DIR="$(dirname "$0")/../k8s"
+    mkdir -p "$MANIFESTS_DIR"
+
+    # 用TAG替换manifests里的IMAGE_TAG占位符后apply
+    find "$MANIFESTS_DIR" -name "*.yaml" | while read f; do
+        sed "s|IMAGE_TAG|${TAG}|g; s|REGISTRY|${REGISTRY}|g; s|VLLM_MODEL_PLACEHOLDER|${VLLM_MODEL}|g" "$f" \
+            | kubectl apply -f - 2>&1
+    done
+
+    log "Waiting for pods to be ready..."
+    kubectl rollout status deployment/hsm-lcr -n ml --timeout=300s || true
+    kubectl rollout status deployment/recurlm -n ml --timeout=300s || true
+    kubectl rollout status deployment/rls -n ml --timeout=300s || true
+    kubectl rollout status deployment/social-moe -n ml --timeout=300s || true
+    kubectl rollout status deployment/bvtot-gateway -n ml --timeout=300s || true
+
+    log "=== Pod status ==="
+    kubectl get pods -n ml -o wide
+    kubectl get pods -n infra -o wide
+}
+
+# ── port-forward tunnel ───────────────────────────────────────────────────────
+open_tunnel() {
+    log "Opening port-forwards (background)..."
+    pkill -f "kubectl port-forward" 2>/dev/null || true
+
+    # shared-infra
+    kubectl port-forward svc/mlflow 5000:5000 -n infra &
+    kubectl port-forward svc/grafana 3000:3000 -n infra &
+    kubectl port-forward svc/prometheus 9090:9090 -n infra &
+    kubectl port-forward svc/jaeger 16686:16686 -n infra &
+    kubectl port-forward svc/airflow 8080:8080 -n infra &
+    kubectl port-forward svc/jenkins 8090:8090 -n infra &
+    kubectl port-forward svc/neo4j 7474:7474 7687:7687 -n infra &
+    kubectl port-forward svc/minio 9001:9001 -n infra &
+
+    # project APIs
+    kubectl port-forward svc/hsm-lcr 8000:8000 -n ml &
+    kubectl port-forward svc/recurlm 8002:8002 -n ml &
+    kubectl port-forward svc/rls 8030:8030 -n ml &
+    kubectl port-forward svc/social-moe 8020:8020 -n ml &
+    kubectl port-forward svc/bvtot-gateway 8040:8040 -n ml &
+    kubectl port-forward svc/vllm-server 8081:8081 -n ml &
+
+    echo $$ > /tmp/k8s_tunnel.pid
+    sleep 3
+
+    echo ""
+    echo "  ┌──────────────────────────────────────────────────┐"
+    echo "  │  GKE T4 Spot 集群 dashboards                     │"
+    echo "  │                                                  │"
+    echo "  │  MLflow      →  http://localhost:5000            │"
+    echo "  │  Grafana     →  http://localhost:3000            │"
+    echo "  │  Jaeger      →  http://localhost:16686           │"
+    echo "  │  Prometheus  →  http://localhost:9090            │"
+    echo "  │  Airflow     →  http://localhost:8080            │"
+    echo "  │  Jenkins     →  http://localhost:8090            │"
+    echo "  │  Neo4j       →  http://localhost:7474            │"
+    echo "  │  MinIO       →  http://localhost:9001            │"
+    echo "  │                                                  │"
+    echo "  │  HSM-LCR     →  http://localhost:8000/docs       │"
+    echo "  │  RecurLM     →  http://localhost:8002/docs       │"
+    echo "  │  RLS         →  http://localhost:8030/docs       │"
+    echo "  │  Social-MoE  →  http://localhost:8020/docs       │"
+    echo "  │  BV-ToT      →  http://localhost:8040/docs       │"
+    echo "  └──────────────────────────────────────────────────┘"
+    echo ""
+
+    # GKE自带监控链接
+    echo "  GKE Cloud Monitoring:"
+    echo "  https://console.cloud.google.com/monitoring?project=${PROJECT}"
+    echo ""
+
+    open "http://localhost:5000"
+    open "http://localhost:3000"
+    open "http://localhost:16686"
+    open "http://localhost:9090"
+}
+
+# ── 删集群 ────────────────────────────────────────────────────────────────────
+delete_cluster() {
+    pkill -f "kubectl port-forward" 2>/dev/null || true
+    log "Deleting GKE cluster $CLUSTER (all nodes released)..."
+    gcloud container clusters delete "$CLUSTER" --zone="$ZONE" --quiet 2>&1
+    log "Done — all compute charges stopped."
+}
+
+# ── 命令入口 ──────────────────────────────────────────────────────────────────
+case "${1:-up}" in
+    up)
+        create_cluster
+        build_images
+        deploy
+        open_tunnel
+        log "K8s cluster up. Press Ctrl+C to close tunnels (cluster keeps running)."
+        wait
+        ;;
+    build)
+        build_images
+        ;;
+    deploy)
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+        deploy
+        ;;
+    tunnel)
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+        open_tunnel
+        wait
+        ;;
+    status)
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+        kubectl get pods -n ml -o wide
+        kubectl get pods -n infra -o wide
+        ;;
+    down)
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet 2>/dev/null || true
+        delete_cluster
+        ;;
+    *)
+        echo "Usage: bash scripts/dev-k8s.sh [up|build|deploy|tunnel|status|down]"
+        exit 1
+        ;;
+esac
