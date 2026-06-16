@@ -1,0 +1,175 @@
+# ── LoRA fine-tuning Jobs for all 5 projects ──────────────────────────────────
+# Each Job runs on an L4 GPU node (NAP auto-provisions g2-standard-4).
+# Triggered by Airflow DAG: lora_finetune_pipeline
+# Results: LoRA adapters → GCS gs://blaze-ml-models/<project>/lora-adapter/
+#          Metrics       → MLflow experiment lora-finetune-<project>
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-hsm-lcr
+  namespace: ml
+  labels: {pipeline: lora-finetune, project: hsm-lcr}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: trainer
+        image: REGISTRY/trainer:IMAGE_TAG
+        args: ["--project", "hsm-lcr", "--epochs", "3"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "4", memory: "16Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-recurlm
+  namespace: ml
+  labels: {pipeline: lora-finetune, project: recurlm}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: trainer
+        image: REGISTRY/trainer:IMAGE_TAG
+        args: ["--project", "recurlm", "--epochs", "3"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "4", memory: "16Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-rls
+  namespace: ml
+  labels: {pipeline: lora-finetune, project: rls}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: trainer
+        image: REGISTRY/trainer:IMAGE_TAG
+        args: ["--project", "rls", "--epochs", "3"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "4", memory: "16Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-social-moe
+  namespace: ml
+  labels: {pipeline: lora-finetune, project: social-moe}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: trainer
+        image: REGISTRY/trainer:IMAGE_TAG
+        args: ["--project", "social-moe", "--epochs", "3"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "4", memory: "16Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-bvtot
+  namespace: ml
+  labels: {pipeline: lora-finetune, project: bvtot}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: trainer
+        image: REGISTRY/trainer:IMAGE_TAG
+        args: ["--project", "bvtot", "--epochs", "3"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "4", memory: "16Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc

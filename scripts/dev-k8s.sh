@@ -83,6 +83,7 @@ build_images() {
         ["social-moe"]="$LOCAL_PROJECTS/Social_MoE"
         ["bvtot-gateway"]="$LOCAL_PROJECTS/BV-ToT:gateway/Dockerfile"
         ["bvtot-worker"]="$LOCAL_PROJECTS/BV-ToT:worker/Dockerfile"
+        ["trainer"]="$LOCAL_PROJECTS/HSM_LCR:training/Dockerfile"
     )
 
     for name in "${!BUILDS[@]}"; do
@@ -121,6 +122,9 @@ deploy() {
 
     log "Deploying KEDA ScaledObjects..."
     kubectl apply -f "$MANIFESTS_DIR/keda/" 2>&1
+
+    log "Applying Airflow training DAG ConfigMap..."
+    kubectl apply -f "$MANIFESTS_DIR/infra/airflow-training-dag.yaml" 2>&1
 
     log "Waiting for pods to be ready..."
     kubectl rollout status deployment/hsm-lcr -n ml --timeout=300s || true
@@ -234,6 +238,22 @@ case "${1:-up}" in
         gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
         open_tunnel
         wait
+        ;;
+    train)
+        # Run LoRA fine-tuning for all 5 projects via K8s Jobs
+        # Usage: bash scripts/dev-k8s.sh train
+        gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
+        TAG=${TAG:-$(cat /tmp/k8s_image_tag 2>/dev/null || echo "latest")}
+        log "Ensuring GCS bucket exists..."
+        gsutil ls gs://blaze-ml-models 2>/dev/null || gsutil mb -l us-central1 gs://blaze-ml-models
+        log "Submitting training jobs (tag: $TAG)..."
+        MANIFESTS_DIR="$(dirname "$0")/../k8s"
+        kubectl delete jobs -n ml -l pipeline=lora-finetune --ignore-not-found=true 2>/dev/null
+        sleep 3
+        sed "s|IMAGE_TAG|${TAG}|g; s|REGISTRY|${REGISTRY}|g" \
+            "$MANIFESTS_DIR/training/training-jobs.yaml" | kubectl apply -f -
+        log "Watching training progress..."
+        kubectl get jobs -n ml -l pipeline=lora-finetune -w
         ;;
     status)
         gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet

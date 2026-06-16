@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-training-dag
+  namespace: infra
+data:
+  lora_finetune_pipeline.py: |
+    """
+    Airflow DAG: LoRA domain fine-tuning for all 5 projects.
+
+    Flow:
+      create_gcs_bucket
+        ↓
+      [train_hsm_lcr, train_recurlm, train_rls, train_social_moe, train_bvtot]  ← parallel
+        ↓
+      wait_all_jobs
+        ↓
+      generate_report
+
+    Trigger manually or on schedule (weekly retraining).
+    """
+    from __future__ import annotations
+
+    import subprocess
+    import json
+    from datetime import datetime, timedelta
+
+    from airflow import DAG
+    from airflow.operators.bash import BashOperator
+    from airflow.operators.python import PythonOperator
+    from airflow.utils.dates import days_ago
+
+    REGISTRY = "us-central1-docker.pkg.dev/advance-verve-475614-q4/gpu-ml"
+    GCS_BUCKET = "gs://blaze-ml-models"
+    MLFLOW_URL = "http://mlflow.infra.svc.cluster.local:5000"
+    PROJECTS = ["hsm-lcr", "recurlm", "rls", "social-moe", "bvtot"]
+
+    default_args = {
+        "owner": "blaze",
+        "retries": 1,
+        "retry_delay": timedelta(minutes=5),
+        "email_on_failure": False,
+    }
+
+    with DAG(
+        dag_id="lora_finetune_pipeline",
+        default_args=default_args,
+        description="LoRA domain fine-tuning for all 5 ML projects",
+        schedule_interval=None,
+        start_date=days_ago(1),
+        catchup=False,
+        tags=["training", "lora", "mlops"],
+    ) as dag:
+
+        # 1. Ensure GCS bucket exists
+        create_bucket = BashOperator(
+            task_id="create_gcs_bucket",
+            bash_command=f"gsutil ls {GCS_BUCKET} 2>/dev/null || gsutil mb -l us-central1 {GCS_BUCKET}; echo 'Bucket ready'",
+        )
+
+        # 2. Patch training jobs with current image tag and apply
+        apply_jobs = BashOperator(
+            task_id="apply_training_jobs",
+            bash_command="""
+    TAG=$(kubectl get deployment/hsm-lcr -n ml -o jsonpath='{.spec.template.spec.containers[0].image}' | cut -d: -f2)
+    echo "Using image tag: $TAG"
+    # Delete old completed/failed jobs first
+    kubectl delete jobs -n ml -l pipeline=lora-finetune --ignore-not-found=true
+    sleep 5
+    # Apply with substituted tag
+    sed "s|IMAGE_TAG|${TAG}|g; s|REGISTRY|""" + REGISTRY + """|g" \
+        /opt/airflow/dags/training-jobs.yaml | kubectl apply -f -
+    echo "Training jobs submitted"
+    """,
+        )
+
+        # 3. Wait for all 5 jobs to complete (timeout 2h)
+        wait_jobs = BashOperator(
+            task_id="wait_all_training_jobs",
+            bash_command="""
+    echo "Waiting for training jobs to complete..."
+    for project in hsm-lcr recurlm rls social-moe bvtot; do
+        echo "Waiting for train-${project}..."
+        kubectl wait job/train-${project} -n ml \
+            --for=condition=complete \
+            --timeout=7200s || {
+            echo "Job train-${project} failed or timed out"
+            kubectl logs -n ml -l job-name=train-${project} --tail=50
+            exit 1
+        }
+        echo "train-${project}: COMPLETE ✓"
+    done
+    echo "All 5 training jobs completed successfully!"
+    """,
+            execution_timeout=timedelta(hours=2.5),
+        )
+
+        # 4. Generate report
+        def generate_report(**context):
+            import urllib.request, json as jsonlib
+            report = {
+                "pipeline": "lora_finetune_pipeline",
+                "run_date": datetime.utcnow().isoformat(),
+                "projects": {},
+            }
+            for p in PROJECTS:
+                try:
+                    # Query MLflow API for latest run
+                    url = f"{MLFLOW_URL}/api/2.0/mlflow/experiments/get-by-name?experiment_name=lora-finetune-{p}"
+                    with urllib.request.urlopen(url, timeout=10) as r:
+                        exp = jsonlib.loads(r.read())
+                    exp_id = exp["experiment"]["experiment_id"]
+                    runs_url = f"{MLFLOW_URL}/api/2.0/mlflow/runs/search"
+                    payload = jsonlib.dumps({"experiment_ids": [exp_id], "max_results": 1,
+                                            "order_by": ["start_time DESC"]}).encode()
+                    req = urllib.request.Request(runs_url, data=payload,
+                                                headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        runs = jsonlib.loads(r.read())
+                    if runs.get("runs"):
+                        run = runs["runs"][0]
+                        metrics = {m["key"]: m["value"]
+                                   for m in run["data"].get("metrics", [])}
+                        report["projects"][p] = {
+                            "run_id": run["info"]["run_id"],
+                            "status": run["info"]["status"],
+                            "final_eval_loss": metrics.get("final_eval_loss"),
+                            "gcs_path": f"gs://blaze-ml-models/{p}/lora-adapter/",
+                            "mlflow_ui": f"http://localhost:5000/#/experiments/{exp_id}",
+                        }
+                except Exception as e:
+                    report["projects"][p] = {"error": str(e)}
+
+            print("\n" + "="*60)
+            print("LORA FINE-TUNING EXPERIMENT REPORT")
+            print("="*60)
+            for p, info in report["projects"].items():
+                print(f"\n[{p}]")
+                for k, v in info.items():
+                    print(f"  {k}: {v}")
+            print("="*60)
+
+            # Push report to GCS
+            report_json = jsonlib.dumps(report, indent=2)
+            import tempfile, os
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+                f.write(report_json)
+                tmp = f.name
+            subprocess.run(["gsutil", "cp", tmp,
+                            f"gs://blaze-ml-models/reports/lora-{datetime.utcnow().strftime('%Y%m%d-%H%M')}.json"],
+                           check=False)
+            os.unlink(tmp)
+            return report
+
+        report_task = PythonOperator(
+            task_id="generate_report",
+            python_callable=generate_report,
+        )
+
+        # DAG dependencies
+        create_bucket >> apply_jobs >> wait_jobs >> report_task
