@@ -10,7 +10,7 @@ SOCIAL_MOE_MODEL="${SOCIAL_MOE_MODEL:-TinyLlama/TinyLlama-1.1B-Chat-v1.0}"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
-TORCH_GPU="torch --index-url https://download.pytorch.org/whl/cu121"
+TORCH_INSTALL="pip install --quiet torch --extra-index-url https://download.pytorch.org/whl/cu121"
 
 setup_venv() {
     local name=$1 dir=$2
@@ -26,7 +26,7 @@ setup_venv() {
     .venv/bin/pip install --quiet --upgrade pip setuptools wheel
 
     # install torch with CUDA first (overrides CPU-only torch in requirements)
-    .venv/bin/pip install --quiet $TORCH_GPU transformers accelerate
+    .venv/bin/$TORCH_INSTALL && .venv/bin/pip install --quiet transformers accelerate
 
     # install project requirements (ignore errors from optional extras)
     if [[ -f requirements.txt ]]; then
@@ -64,7 +64,7 @@ setup_all_venvs() {
         cd "$HOME/Social_MoE"
         python3.12 -m venv .venv
         .venv/bin/pip install --quiet --upgrade pip setuptools wheel
-        .venv/bin/pip install --quiet $TORCH_GPU transformers accelerate
+        .venv/bin/$TORCH_INSTALL && .venv/bin/pip install --quiet transformers accelerate
         .venv/bin/pip install --quiet -r requirements.txt \
             --ignore-requires-python 2>&1 \
             | grep -v "^Collecting\|^Downloading\|^Installing\|^Using\|already satisfied" || true
@@ -73,8 +73,24 @@ setup_all_venvs() {
         log "  socialmoe: venv OK (skipping)"
     fi
 
-    setup_venv bvtot  "$HOME/BV-ToT" \
-        ".venv/bin/pip install --quiet grpcio grpcio-tools 2>&1 | grep -v '^Collecting\|^Down'"
+    if [[ ! -f "$HOME/BV-ToT/.venv/bin/uvicorn" ]]; then
+        log "  bvtot: creating venv + installing deps..."
+        cd "$HOME/BV-ToT"
+        python3.12 -m venv .venv
+        .venv/bin/pip install --quiet --upgrade pip setuptools wheel
+        .venv/bin/$TORCH_INSTALL && .venv/bin/pip install --quiet transformers accelerate
+        # Install requirements excluding pinned ray (conflict) and old langgraph
+        grep -v '^ray' requirements.txt | grep -v 'langgraph' | grep -v '^#' | grep -v '^$' \
+            > /tmp/bvtot_req.txt
+        .venv/bin/pip install --quiet -r /tmp/bvtot_req.txt 2>&1 | grep -v "^Collecting\|^Down" || true
+        .venv/bin/pip install --quiet 'langgraph>=1.2.0' \
+            opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp \
+            opentelemetry-instrumentation-fastapi \
+            prometheus-client redis neo4j mlflow grpcio grpcio-tools 2>&1 | grep -v "^Collecting\|^Down" || true
+        log "  bvtot: done"
+    else
+        log "  bvtot: venv OK (skipping)"
+    fi
 
     # Apply pydantic v1 patch to projects that need it
     for proj in BV-ToT Social_MoE; do
@@ -106,16 +122,12 @@ nvidia-smi --query-gpu=name,memory.total,driver_version \
 # ── Setup venvs (idempotent) ──────────────────────────────────────────────────
 setup_all_venvs
 
-# ── HSM-LCR docker services (etcd + milvus) ──────────────────────────────────
-log "Starting HSM-LCR Docker services..."
-cd "$HOME/HSM_LCR"
-docker compose up -d
-
-log "Waiting for Milvus..."
-for i in $(seq 1 18); do
+# ── Milvus: provided by shared-infra (skip HSM's own docker-compose) ──────────
+log "Waiting for shared-infra Milvus (19530/9091)..."
+for i in $(seq 1 24); do
     curl -sf http://localhost:9091/healthz &>/dev/null \
         && log "Milvus ready" && break
-    [[ $i -eq 18 ]] && { log "Milvus timeout"; exit 1; }
+    [[ $i -eq 24 ]] && { log "Milvus timeout — check: docker logs shared-milvus"; exit 1; }
     sleep 5
 done
 

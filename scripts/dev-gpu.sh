@@ -101,21 +101,43 @@ create_vm() {
             return
         fi
     else
-        log "Creating L4 Spot VM: $VM ($MACHINE_TYPE, $ZONE)..."
-    gcloud compute instances create "$VM" \
-        --zone="$ZONE" \
-        --machine-type="$MACHINE_TYPE" \
-        --accelerator="type=nvidia-l4,count=1" \
-        --maintenance-policy=TERMINATE \
-        --provisioning-model=SPOT \
-        --instance-termination-action=STOP \
-        --boot-disk-size="$DISK_SIZE" \
-        --boot-disk-type=pd-ssd \
-        --image-family=ubuntu-2204-lts \
-        --image-project=ubuntu-os-cloud \
-        --metadata="install-nvidia-driver=true" \
-        --scopes=cloud-platform \
-        --quiet
+        # Check for existing snapshot to restore from
+        LATEST_SNAP=$(gcloud compute snapshots list \
+            --filter="name~'^${VM}-snap'" \
+            --sort-by='~creationTimestamp' \
+            --format='value(name)' 2>/dev/null | head -1)
+
+        if [[ -n "$LATEST_SNAP" ]]; then
+            log "Found snapshot: $LATEST_SNAP — restoring (skips ~30min venv install)..."
+            gcloud compute instances create "$VM" \
+                --zone="$ZONE" \
+                --machine-type="$MACHINE_TYPE" \
+                --accelerator="type=nvidia-l4,count=1" \
+                --maintenance-policy=TERMINATE \
+                --provisioning-model=SPOT \
+                --instance-termination-action=STOP \
+                --boot-disk-size="$DISK_SIZE" \
+                --boot-disk-type=pd-ssd \
+                --source-snapshot="$LATEST_SNAP" \
+                --scopes=cloud-platform \
+                --quiet
+        else
+            log "No snapshot — creating fresh VM: $VM ($MACHINE_TYPE, $ZONE)..."
+            gcloud compute instances create "$VM" \
+                --zone="$ZONE" \
+                --machine-type="$MACHINE_TYPE" \
+                --accelerator="type=nvidia-l4,count=1" \
+                --maintenance-policy=TERMINATE \
+                --provisioning-model=SPOT \
+                --instance-termination-action=STOP \
+                --boot-disk-size="$DISK_SIZE" \
+                --boot-disk-type=pd-ssd \
+                --image-family=ubuntu-2204-lts \
+                --image-project=ubuntu-os-cloud \
+                --metadata="install-nvidia-driver=true" \
+                --scopes=cloud-platform \
+                --quiet
+        fi
 
     log "VM created. Waiting for SSH..."
     sleep 30
@@ -336,12 +358,35 @@ case "${1:-up}" in
 
     down)
         stop_tunnel
-        log "Deleting GPU VM $VM — all local VM data will be lost..."
+        # Find zone if not set
+        if [[ -z "$ZONE" ]]; then
+            ZONE=$(gcloud compute instances list --filter="name=$VM" \
+                --format='value(zone)' 2>/dev/null | head -1)
+        fi
+        if [[ -n "$ZONE" ]]; then
+            SNAP_NAME="${VM}-snap-$(date +%Y%m%d-%H%M)"
+            log "Taking disk snapshot: $SNAP_NAME (~2.6/month, saves today's venvs)..."
+            gcloud compute disks snapshot "$VM" \
+                --zone="$ZONE" \
+                --snapshot-names="$SNAP_NAME" \
+                --quiet 2>&1
+            log "Snapshot saved: $SNAP_NAME"
+            # Keep only the 2 most recent snapshots to save cost
+            old_snaps=$(gcloud compute snapshots list \
+                --filter="name~'^${VM}-snap'" \
+                --sort-by='~creationTimestamp' \
+                --format='value(name)' | tail -n +3)
+            for s in $old_snaps; do
+                log "Removing old snapshot: $s"
+                gcloud compute snapshots delete "$s" --quiet 2>/dev/null || true
+            done
+        fi
+        log "Deleting GPU VM $VM..."
         gcloud compute instances delete "$VM" \
             --zone="$ZONE" \
             --quiet \
             2>/dev/null || log "VM already deleted"
-        log "Done — no residual GCP charges"
+        log "Done — disk+compute charges stopped. Snapshot costs ~\$2.6/month."
         ;;
 
     *)
