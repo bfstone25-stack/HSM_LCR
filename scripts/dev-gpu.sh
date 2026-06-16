@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# scripts/dev-gpu.sh — 一键建立 L4 Spot GPU VM，跑通5个项目，用完关闭删除
+#
+# 用法:
+#   bash scripts/dev-gpu.sh up      # 建VM + 启动所有服务 + 开tunnel
+#   bash scripts/dev-gpu.sh stop    # 关tunnel + 停VM（保留VM，不删）
+#   bash scripts/dev-gpu.sh down    # 关tunnel + 停VM + 删VM（彻底销毁）
+#   bash scripts/dev-gpu.sh tunnel  # 仅开tunnel（VM已在运行时用）
+#   bash scripts/dev-gpu.sh ssh     # 直接SSH进VM
+
+set -euo pipefail
+
+# ── 配置 ──────────────────────────────────────────────────────────────────────
+VM=blaze-gpu-vm
+ZONE=us-central1-a
+MACHINE_TYPE=g2-standard-4      # 1x L4 24GB VRAM, 4 CPU, 16GB RAM
+DISK_SIZE=100GB
+PROJECT=$(gcloud config get-value project)
+
+SHARED_INFRA_DIR="\$HOME/shared-infra"
+HSM_DIR="\$HOME/HSM_LCR"
+PID_FILE=/tmp/gpu_tunnel.pid
+
+# TinyLlama 先测流程，上GPU后改成正式模型只需改这里
+BACKBONE_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+BVTOT_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+SOCIAL_MOE_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+# 转正式模型时取消注释：
+# BACKBONE_MODEL="deepseek-ai/DeepSeek-R1-Distill-Llama-8B"
+# BVTOT_MODEL="llava-hf/llava-1.5-7b-hf"
+# SOCIAL_MOE_MODEL="codellama/CodeLlama-7b-hf"
+
+FORWARD_PORTS=(
+    5000 3000 9090 16686 8080 8090
+    7474 6379 9000 9001 8010 19530
+    5050 9443
+    8000 8001 8020 8030 8040
+)
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log()  { echo -e "${GREEN}▶${NC} $*"; }
+warn() { echo -e "${YELLOW}⚠${NC}  $*"; }
+
+# ── 创建 VM ───────────────────────────────────────────────────────────────────
+create_vm() {
+    if gcloud compute instances describe "$VM" --zone="$ZONE" &>/dev/null; then
+        log "VM $VM already exists"
+        return
+    fi
+
+    log "Creating L4 Spot VM: $VM ($MACHINE_TYPE, $ZONE)..."
+    gcloud compute instances create "$VM" \
+        --zone="$ZONE" \
+        --machine-type="$MACHINE_TYPE" \
+        --accelerator="type=nvidia-l4,count=1" \
+        --maintenance-policy=TERMINATE \
+        --provisioning-model=SPOT \
+        --instance-termination-action=STOP \
+        --boot-disk-size="$DISK_SIZE" \
+        --boot-disk-type=pd-ssd \
+        --image-family=ubuntu-2204-lts \
+        --image-project=ubuntu-os-cloud \
+        --metadata="install-nvidia-driver=true" \
+        --scopes=cloud-platform \
+        --quiet
+
+    log "VM created. Waiting for SSH..."
+    sleep 30
+    for i in $(seq 1 20); do
+        gcloud compute ssh "$VM" --zone="$ZONE" \
+            --command="true" \
+            --ssh-flag="-o ConnectTimeout=5 -o StrictHostKeyChecking=no" \
+            2>/dev/null && break
+        sleep 10
+    done
+
+    log "Installing NVIDIA drivers + Docker + Python..."
+    run_on_vm "
+        # NVIDIA driver
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq \
+            linux-headers-\$(uname -r) \
+            nvidia-driver-535 \
+            nvidia-cuda-toolkit
+
+        # Docker
+        curl -fsSL https://get.docker.com | sudo sh
+        sudo usermod -aG docker \$USER
+        sudo systemctl enable --now docker
+
+        # NVIDIA Container Toolkit
+        distribution=\$(. /etc/os-release; echo \$ID\$VERSION_ID)
+        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+            | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+        curl -fsSL https://nvidia.github.io/libnvidia-container/\$distribution/libnvidia-container.list \
+            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+            | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq nvidia-container-toolkit
+        sudo nvidia-ctk runtime configure --runtime=docker
+        sudo systemctl restart docker
+
+        # Python 3.12
+        sudo add-apt-repository -y ppa:deadsnakes/ppa
+        sudo apt-get install -y -qq python3.12 python3.12-venv
+
+        # SSH key for GitHub
+        test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''
+        echo '--- Add this SSH key to GitHub if not already added ---'
+        cat ~/.ssh/id_ed25519.pub
+    "
+
+    log "Rebooting for driver activation..."
+    gcloud compute instances stop "$VM" --zone="$ZONE" --quiet
+    gcloud compute instances start "$VM" --zone="$ZONE" --quiet
+    sleep 30
+    for i in $(seq 1 12); do
+        gcloud compute ssh "$VM" --zone="$ZONE" \
+            --command="nvidia-smi -L" \
+            --ssh-flag="-o ConnectTimeout=5 -o StrictHostKeyChecking=no" \
+            2>/dev/null && break
+        sleep 10
+    done
+    log "GPU VM ready"
+}
+
+# ── 工具函数 ──────────────────────────────────────────────────────────────────
+run_on_vm() {
+    gcloud compute ssh "$VM" --zone="$ZONE" \
+        --ssh-flag="-o StrictHostKeyChecking=no" \
+        --command="$1" 2>&1
+}
+
+build_L_flags() {
+    local flags=""
+    for p in "${FORWARD_PORTS[@]}"; do
+        flags+="-L ${p}:localhost:${p} "
+    done
+    echo "$flags"
+}
+
+open_tunnel() {
+    log "Opening port-forward tunnel..."
+    gcloud compute ssh "$VM" --zone="$ZONE" \
+        --ssh-flag="$(build_L_flags) -N \
+            -o ServerAliveInterval=30 \
+            -o StrictHostKeyChecking=no" \
+        -- -N &
+    echo $! > "$PID_FILE"
+
+    echo ""
+    echo "  ┌──────────────────────────────────────────────────┐"
+    echo "  │  GPU VM dashboards (L4 Spot, real inference)     │"
+    echo "  │                                                  │"
+    echo "  │  MLflow      →  http://localhost:5000            │"
+    echo "  │  Grafana     →  http://localhost:3000            │"
+    echo "  │  Jaeger      →  http://localhost:16686           │"
+    echo "  │  Airflow     →  http://localhost:8080            │"
+    echo "  │  Jenkins     →  http://localhost:8090            │"
+    echo "  │  Neo4j       →  http://localhost:7474            │"
+    echo "  │  MinIO       →  http://localhost:9001            │"
+    echo "  │  Prometheus  →  http://localhost:9090            │"
+    echo "  │  Portainer   →  https://localhost:9443           │"
+    echo "  │                                                  │"
+    echo "  │  Project APIs (GPU)                              │"
+    echo "  │  HSM-LCR     →  http://localhost:8000/docs       │"
+    echo "  │  RecurLM     →  http://localhost:8001            │"
+    echo "  │  RLS         →  http://localhost:8030            │"
+    echo "  │  Social-MoE  →  http://localhost:8020            │"
+    echo "  │  BV-ToT      →  http://localhost:8040            │"
+    echo "  └──────────────────────────────────────────────────┘"
+    echo ""
+
+    open "http://localhost:5000"
+    open "http://localhost:3000"
+    open "http://localhost:16686"
+    open "http://localhost:8080"
+    open "http://localhost:8090"
+    open "http://localhost:7474"
+    open "http://localhost:9001"
+    open "https://localhost:9443"
+    open "http://localhost:9090"
+}
+
+stop_tunnel() {
+    if [[ -f "$PID_FILE" ]]; then
+        kill "$(cat $PID_FILE)" 2>/dev/null && log "Tunnel stopped" || true
+        rm -f "$PID_FILE"
+    fi
+}
+
+# ── 启动所有服务 ──────────────────────────────────────────────────────────────
+start_services() {
+    log "Syncing repos on GPU VM..."
+    run_on_vm "
+        if [ ! -d $SHARED_INFRA_DIR ]; then
+            git clone git@github.com:bfstone25-stack/shared-infra.git $SHARED_INFRA_DIR
+        else
+            git -C $SHARED_INFRA_DIR pull --quiet
+        fi
+        git -C $HSM_DIR pull --quiet
+    "
+
+    log "Starting shared-infra..."
+    run_on_vm "
+        cd $SHARED_INFRA_DIR
+        [ ! -f .env ] && cp .env.example .env
+        docker compose up -d
+    "
+
+    log "Waiting for shared-infra to be healthy..."
+    run_on_vm "
+        for i in \$(seq 1 18); do
+            curl -sf http://localhost:5000/health > /dev/null 2>&1 && echo 'MLflow ready' && break
+            sleep 5
+        done
+    "
+
+    log "Starting GPU project APIs..."
+    gcloud compute scp \
+        "$HOME/Projects/HSM_LCR/scripts/vm_start_services_gpu.sh" \
+        "$VM:/tmp/vm_start_services_gpu.sh" \
+        --zone="$ZONE" 2>&1
+
+    run_on_vm "
+        BACKBONE_MODEL=$BACKBONE_MODEL \
+        BVTOT_MODEL=$BVTOT_MODEL \
+        SOCIAL_MOE_MODEL=$SOCIAL_MOE_MODEL \
+        bash /tmp/vm_start_services_gpu.sh
+    "
+}
+
+# ── 命令入口 ──────────────────────────────────────────────────────────────────
+case "${1:-up}" in
+
+    up)
+        create_vm
+        start_services
+        open_tunnel
+        trap 'stop_tunnel; log "Tunnel closed."' INT TERM
+        wait "$(cat $PID_FILE)" 2>/dev/null || true
+        ;;
+
+    tunnel)
+        open_tunnel
+        trap 'stop_tunnel' INT TERM
+        wait "$(cat $PID_FILE)" 2>/dev/null || true
+        ;;
+
+    ssh)
+        exec gcloud compute ssh "$VM" --zone="$ZONE" \
+            --ssh-flag="-o StrictHostKeyChecking=no"
+        ;;
+
+    stop)
+        stop_tunnel
+        if gcloud compute instances describe "$VM" --zone="$ZONE" \
+                --format='value(status)' 2>/dev/null | grep -q RUNNING; then
+            log "Stopping VM $VM..."
+            gcloud compute instances stop "$VM" --zone="$ZONE" --quiet
+            log "VM stopped (preserved, not deleted)"
+        fi
+        ;;
+
+    down)
+        stop_tunnel
+        log "Deleting GPU VM $VM — all local VM data will be lost..."
+        gcloud compute instances delete "$VM" \
+            --zone="$ZONE" \
+            --quiet \
+            2>/dev/null || log "VM already deleted"
+        log "Done — no residual GCP charges"
+        ;;
+
+    *)
+        echo "Usage: bash scripts/dev-gpu.sh [up|stop|down|tunnel|ssh]"
+        exit 1
+        ;;
+esac
