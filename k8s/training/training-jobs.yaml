@@ -24,7 +24,8 @@ spec:
       containers:
       - name: trainer
         image: REGISTRY/trainer:IMAGE_TAG
-        args: ["--project", "hsm-lcr", "--epochs", "3"]
+        command: ["sh", "-c"]
+        args: ["pip install rich -q && python /app/train_lora.py --project hsm-lcr --epochs 3"]
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         resources:
@@ -58,7 +59,8 @@ spec:
       containers:
       - name: trainer
         image: REGISTRY/trainer:IMAGE_TAG
-        args: ["--project", "recurlm", "--epochs", "3"]
+        command: ["sh", "-c"]
+        args: ["pip install rich -q && python /app/train_lora.py --project recurlm --epochs 3"]
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         resources:
@@ -92,7 +94,8 @@ spec:
       containers:
       - name: trainer
         image: REGISTRY/trainer:IMAGE_TAG
-        args: ["--project", "rls", "--epochs", "3"]
+        command: ["sh", "-c"]
+        args: ["pip install rich -q && python /app/train_lora.py --project rls --epochs 3"]
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         resources:
@@ -126,7 +129,8 @@ spec:
       containers:
       - name: trainer
         image: REGISTRY/trainer:IMAGE_TAG
-        args: ["--project", "social-moe", "--epochs", "3"]
+        command: ["sh", "-c"]
+        args: ["pip install rich -q && python /app/train_lora.py --project social-moe --epochs 3"]
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         resources:
@@ -160,7 +164,8 @@ spec:
       containers:
       - name: trainer
         image: REGISTRY/trainer:IMAGE_TAG
-        args: ["--project", "bvtot", "--epochs", "3"]
+        command: ["sh", "-c"]
+        args: ["pip install rich -q && python /app/train_lora.py --project bvtot --epochs 3"]
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         resources:

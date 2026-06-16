@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \
+        rich \
         transformers==4.44.0 \
         peft==0.12.0 \
         trl==0.10.1 \
