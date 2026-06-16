@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/dev-gpu.sh — 一键建立 L4 Spot GPU VM，跑通5个项目，用完关闭删除
+# scripts/dev-gpu.sh — 一键建立 T4 Spot GPU VM，跑通5个项目，用完关闭删除
 #
 # 用法:
 #   bash scripts/dev-gpu.sh up      # 建VM + 启动所有服务 + 开tunnel
@@ -13,8 +13,8 @@ set -euo pipefail
 # ── 配置 ──────────────────────────────────────────────────────────────────────
 VM=blaze-gpu-vm
 ZONE=""  # auto-probed below
-MACHINE_TYPE=g2-standard-4      # 1x L4 24GB VRAM, 4 CPU, 16GB RAM
-DISK_SIZE=100GB
+MACHINE_TYPE=n1-standard-4      # T4: 4 CPU, 15GB RAM, ~$0.11/hr Spot
+DISK_SIZE=200GB
 PROJECT=$(gcloud config get-value project)
 
 SHARED_INFRA_DIR="\$HOME/shared-infra"
@@ -52,12 +52,12 @@ probe_zone() {
         europe-west4-a europe-west4-b
         asia-southeast1-a asia-southeast1-b
     )
-    log "Auto-probing zones for L4 Spot availability..."
+    log "Auto-probing zones for T4 Spot availability..."
     for z in "${candidates[@]}"; do
         if gcloud compute instances create "probe-l4-$$" \
             --zone="$z" \
             --machine-type="$MACHINE_TYPE" \
-            --accelerator="type=nvidia-l4,count=1" \
+            --accelerator="type=nvidia-tesla-t4,count=1" \
             --maintenance-policy=TERMINATE \
             --provisioning-model=SPOT \
             --instance-termination-action=STOP \
@@ -65,13 +65,13 @@ probe_zone() {
             --image-family=ubuntu-2204-lts \
             --image-project=ubuntu-os-cloud \
             --quiet 2>/dev/null; then
-            gcloud compute instances delete "probe-l4-$$" --zone="$z" --quiet 2>/dev/null || true
-            log "Zone with L4 Spot capacity: $z"
+            gcloud compute instances delete "probe-t4-$$" --zone="$z" --quiet 2>/dev/null || true
+            log "Zone with T4 Spot capacity: $z"
             ZONE="$z"
             return 0
         fi
     done
-    echo "ERROR: No L4 Spot capacity found in any zone. Try later."
+    echo "ERROR: No T4 Spot capacity found in any zone. Try later."
     exit 1
 }
 
@@ -103,7 +103,7 @@ create_vm() {
     else
         # Check for existing snapshot to restore from
         LATEST_SNAP=$(gcloud compute snapshots list \
-            --filter="name~'^${VM}-snap'" \
+            --filter="name~'^blaze-gpu-snap'" \
             --sort-by='~creationTimestamp' \
             --format='value(name)' 2>/dev/null | head -1)
 
@@ -112,7 +112,7 @@ create_vm() {
             gcloud compute instances create "$VM" \
                 --zone="$ZONE" \
                 --machine-type="$MACHINE_TYPE" \
-                --accelerator="type=nvidia-l4,count=1" \
+                --accelerator="type=nvidia-tesla-t4,count=1" \
                 --maintenance-policy=TERMINATE \
                 --provisioning-model=SPOT \
                 --instance-termination-action=STOP \
@@ -126,7 +126,7 @@ create_vm() {
             gcloud compute instances create "$VM" \
                 --zone="$ZONE" \
                 --machine-type="$MACHINE_TYPE" \
-                --accelerator="type=nvidia-l4,count=1" \
+                --accelerator="type=nvidia-tesla-t4,count=1" \
                 --maintenance-policy=TERMINATE \
                 --provisioning-model=SPOT \
                 --instance-termination-action=STOP \
@@ -227,7 +227,7 @@ open_tunnel() {
 
     echo ""
     echo "  ┌──────────────────────────────────────────────────┐"
-    echo "  │  GPU VM dashboards (L4 Spot, real inference)     │"
+    echo "  │  GPU VM dashboards (T4 Spot, real inference)     │"
     echo "  │                                                  │"
     echo "  │  MLflow      →  http://localhost:5000            │"
     echo "  │  Grafana     →  http://localhost:3000            │"
@@ -364,7 +364,7 @@ case "${1:-up}" in
                 --format='value(zone)' 2>/dev/null | head -1)
         fi
         if [[ -n "$ZONE" ]]; then
-            SNAP_NAME="${VM}-snap-$(date +%Y%m%d-%H%M)"
+            SNAP_NAME="blaze-gpu-snap-$(date +%Y%m%d-%H%M)"
             log "Taking disk snapshot: $SNAP_NAME (~2.6/month, saves today's venvs)..."
             gcloud compute disks snapshot "$VM" \
                 --zone="$ZONE" \
@@ -373,7 +373,7 @@ case "${1:-up}" in
             log "Snapshot saved: $SNAP_NAME"
             # Keep only the 2 most recent snapshots to save cost
             old_snaps=$(gcloud compute snapshots list \
-                --filter="name~'^${VM}-snap'" \
+                --filter="name~'^blaze-gpu-snap'" \
                 --sort-by='~creationTimestamp' \
                 --format='value(name)' | tail -n +3)
             for s in $old_snaps; do
