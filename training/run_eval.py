@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -305,13 +304,21 @@ def _load_model(project: str, use_lora: bool):
     )
 
     if use_lora:
-        gcs_path = f"{GCS_BUCKET}/{project}/lora-adapter-v2"
+        from google.cloud import storage as gcs_lib
+        bucket_name = "blaze-ml-models"
+        prefix = f"{project}/lora-adapter-v2/"
         with tempfile.TemporaryDirectory() as tmpdir:
             local_adapter = Path(tmpdir) / "adapter"
-            subprocess.run(
-                ["gsutil", "-m", "cp", "-r", gcs_path, str(local_adapter)],
-                check=True, capture_output=True
-            )
+            local_adapter.mkdir(parents=True, exist_ok=True)
+            gcs_client = gcs_lib.Client()
+            blobs = list(gcs_client.list_blobs(bucket_name, prefix=prefix))
+            if not blobs:
+                raise RuntimeError(f"No adapter files found at gs://{bucket_name}/{prefix}")
+            for blob in blobs:
+                fname = Path(blob.name).name
+                dest = local_adapter / fname
+                blob.download_to_filename(str(dest))
+                print(f"  Downloaded: {fname}")
             model = PeftModel.from_pretrained(model, str(local_adapter))
             model = model.merge_and_unload()
 

@@ -1086,6 +1086,16 @@ def _bvtot_data() -> list[dict]:
     return rows[:500]
 
 
+try:
+    from training.datasets.hsm_lcr_data import generate as _hsm_lcr_data
+    from training.datasets.recurlm_data import generate as _recurlm_data
+    from training.datasets.rls_data import generate as _rls_data
+    from training.datasets.social_moe_data import generate as _social_moe_data
+    from training.datasets.bvtot_data import generate as _bvtot_data
+    print("[train] Using 3000-sample domain datasets")
+except ImportError:
+    print("[train] Falling back to inline 500-sample datasets")
+
 DOMAIN_DATA: dict[str, Any] = {
     "hsm-lcr":    _hsm_lcr_data,
     "recurlm":    _recurlm_data,
@@ -1144,7 +1154,7 @@ def train(project: str, epochs: int = 3, lr: float = 2e-4):
             max_seq_length=512,
         )
 
-        with mlflow.start_run(run_name=f"{project}-lora-v2") as run:
+        with mlflow.start_run(run_name=f"{project}-lora-v3") as run:
             mlflow.log_params({
                 "base_model": BASE_MODEL,
                 "project": project,
@@ -1168,8 +1178,14 @@ def train(project: str, epochs: int = 3, lr: float = 2e-4):
             trainer.model.save_pretrained(str(adapter_dir))
             tokenizer.save_pretrained(str(adapter_dir))
 
-            gcs_path = f"{GCS_BUCKET}/{project}/lora-adapter-v2"
-            subprocess.run(["gsutil", "-m", "cp", "-r", str(adapter_dir), gcs_path], check=True)
+            gcs_path = f"{GCS_BUCKET}/{project}/lora-adapter-v3"
+            from google.cloud import storage as gcs_lib
+            gcs_client = gcs_lib.Client()
+            bucket = gcs_client.bucket("blaze-ml-models")
+            for local_file in adapter_dir.iterdir():
+                blob = bucket.blob(f"{project}/lora-adapter-v3/{local_file.name}")
+                blob.upload_from_filename(str(local_file))
+                print(f"  Uploaded: {local_file.name}")
             print(f"[{project}] Adapter saved → {gcs_path}")
 
             mlflow.log_param("gcs_adapter_path", gcs_path)
