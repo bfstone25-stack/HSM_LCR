@@ -1,0 +1,220 @@
+# ── 50-experiment pre/post LoRA evaluation jobs ──────────────────────────────
+# Runs after training jobs complete.
+# Each job: loads base TinyLlama + LoRA adapter from GCS, runs 50 prompts,
+# logs metrics to MLflow + Prometheus pushgateway, saves JSON to GCS.
+# Script injected via ConfigMap (no image rebuild needed).
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-hsm-lcr
+  namespace: ml
+  labels: {pipeline: lora-eval, project: hsm-lcr}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: evaluator
+        image: REGISTRY/trainer:IMAGE_TAG
+        command: ["python", "/app/run_eval.py"]
+        args: ["--project", "hsm-lcr"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
+          limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+        - name: eval-script
+          mountPath: /app/run_eval.py
+          subPath: run_eval.py
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+      - name: eval-script
+        configMap:
+          name: run-eval-script
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-recurlm
+  namespace: ml
+  labels: {pipeline: lora-eval, project: recurlm}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: evaluator
+        image: REGISTRY/trainer:IMAGE_TAG
+        command: ["python", "/app/run_eval.py"]
+        args: ["--project", "recurlm"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
+          limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+        - name: eval-script
+          mountPath: /app/run_eval.py
+          subPath: run_eval.py
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+      - name: eval-script
+        configMap:
+          name: run-eval-script
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-rls
+  namespace: ml
+  labels: {pipeline: lora-eval, project: rls}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: evaluator
+        image: REGISTRY/trainer:IMAGE_TAG
+        command: ["python", "/app/run_eval.py"]
+        args: ["--project", "rls"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
+          limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+        - name: eval-script
+          mountPath: /app/run_eval.py
+          subPath: run_eval.py
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+      - name: eval-script
+        configMap:
+          name: run-eval-script
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-social-moe
+  namespace: ml
+  labels: {pipeline: lora-eval, project: social-moe}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: evaluator
+        image: REGISTRY/trainer:IMAGE_TAG
+        command: ["python", "/app/run_eval.py"]
+        args: ["--project", "social-moe"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
+          limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+        - name: eval-script
+          mountPath: /app/run_eval.py
+          subPath: run_eval.py
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+      - name: eval-script
+        configMap:
+          name: run-eval-script
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-bvtot
+  namespace: ml
+  labels: {pipeline: lora-eval, project: bvtot}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: evaluator
+        image: REGISTRY/trainer:IMAGE_TAG
+        command: ["python", "/app/run_eval.py"]
+        args: ["--project", "bvtot"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        resources:
+          requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
+          limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /root/.cache/huggingface
+        - name: eval-script
+          mountPath: /app/run_eval.py
+          subPath: run_eval.py
+      volumes:
+      - name: hf-cache
+        persistentVolumeClaim:
+          claimName: hf-cache-pvc
+      - name: eval-script
+        configMap:
+          name: run-eval-script

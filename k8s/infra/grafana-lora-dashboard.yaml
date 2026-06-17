@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-lora-dashboard
+  namespace: infra
+  labels:
+    grafana_dashboard: "1"
+data:
+  lora-training.json: |
+    {
+      "title": "LoRA Fine-tuning & Inference Evaluation",
+      "uid": "lora-finetune-dashboard",
+      "schemaVersion": 38,
+      "refresh": "30s",
+      "time": {"from": "now-6h", "to": "now"},
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Score Improvement (LoRA vs Base)",
+          "gridPos": {"h": 4, "w": 24, "x": 0, "y": 0},
+          "targets": [{
+            "expr": "lora_eval_score_improvement",
+            "legendFormat": "{{project}}"
+          }],
+          "fieldConfig": {
+            "defaults": {
+              "thresholds": {"steps": [
+                {"color": "red", "value": 0},
+                {"color": "yellow", "value": 0.05},
+                {"color": "green", "value": 0.1}
+              ]},
+              "unit": "percentunit",
+              "mappings": []
+            }
+          }
+        },
+        {
+          "id": 2, "type": "barchart", "title": "Base vs LoRA Score by Project",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+          "targets": [
+            {"expr": "lora_eval_base_score_mean", "legendFormat": "Base - {{project}}"},
+            {"expr": "lora_eval_lora_score_mean", "legendFormat": "LoRA - {{project}}"}
+          ]
+        },
+        {
+          "id": 3, "type": "barchart", "title": "Inference Latency: Base vs LoRA (ms)",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+          "targets": [
+            {"expr": "lora_eval_base_latency_ms_mean", "legendFormat": "Base - {{project}}"},
+            {"expr": "lora_eval_lora_latency_ms_mean", "legendFormat": "LoRA - {{project}}"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "ms"}}
+        },
+        {
+          "id": 4, "type": "barchart", "title": "Response Length: Base vs LoRA (words)",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "targets": [
+            {"expr": "lora_eval_base_response_len_mean", "legendFormat": "Base - {{project}}"},
+            {"expr": "lora_eval_lora_response_len_mean", "legendFormat": "LoRA - {{project}}"}
+          ]
+        },
+        {
+          "id": 5, "type": "table", "title": "Evaluation Summary Table",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "targets": [
+            {"expr": "lora_eval_base_score_mean", "legendFormat": "base_score - {{project}}"},
+            {"expr": "lora_eval_lora_score_mean", "legendFormat": "lora_score - {{project}}"},
+            {"expr": "lora_eval_score_improvement", "legendFormat": "improvement - {{project}}"}
+          ],
+          "transformations": [{"id": "merge", "options": {}}]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Training Loss per Epoch (from MLflow via Pushgateway)",
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 20},
+          "targets": [
+            {"expr": "lora_eval_score_improvement", "legendFormat": "{{project}} improvement"}
+          ],
+          "fieldConfig": {"defaults": {"unit": "short"}}
+        }
+      ]
+    }
