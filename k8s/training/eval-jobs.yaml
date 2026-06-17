@@ -32,6 +32,7 @@ spec:
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
         - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
         - {name: N_EXPERIMENTS, value: "50"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -77,6 +78,7 @@ spec:
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
         - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
         - {name: N_EXPERIMENTS, value: "50"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -122,6 +124,7 @@ spec:
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
         - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
         - {name: N_EXPERIMENTS, value: "50"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -167,6 +170,7 @@ spec:
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
         - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
         - {name: N_EXPERIMENTS, value: "50"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -212,6 +216,7 @@ spec:
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
         - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
         - {name: N_EXPERIMENTS, value: "50"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
