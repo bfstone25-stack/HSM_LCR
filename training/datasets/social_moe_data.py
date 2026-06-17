@@ -300,7 +300,7 @@ def generate() -> list[dict]:
                 f"1. Content passes through {expert_name}'s specialized '{category}' detector\n"
                 f"2. Confidence score computed using {config['implementation'].split('+')[0].strip()}\n"
                 f"3. If confidence > {config['blocking_threshold'] or 0.7}: flagged with category='{category}'\n"
-                f"4. Output: {{{', '.join([f'\"{f}\": <value>' for f in config['output_fields'][:3]])}}}\n\n"
+                "4. Output: {" + ", ".join(['"' + f + '": <value>' for f in config['output_fields'][:3]]) + "}\n\n"
                 f"**Example trigger**: Content that contains {category.replace('_', ' ')} patterns "
                 f"→ {expert_name} flags → {'generation blocked' if config['blocking_threshold'] and config['blocking_threshold'] > 0.7 else 'advisory feedback returned'}"
             )})
