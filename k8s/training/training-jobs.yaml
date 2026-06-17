@@ -11,6 +11,7 @@ metadata:
   namespace: ml
   labels: {pipeline: lora-finetune, project: hsm-lcr}
 spec:
+  ttlSecondsAfterFinished: 600
   backoffLimit: 1
   template:
     spec:
@@ -46,6 +47,7 @@ metadata:
   namespace: ml
   labels: {pipeline: lora-finetune, project: recurlm}
 spec:
+  ttlSecondsAfterFinished: 600
   backoffLimit: 1
   template:
     spec:
@@ -81,6 +83,7 @@ metadata:
   namespace: ml
   labels: {pipeline: lora-finetune, project: rls}
 spec:
+  ttlSecondsAfterFinished: 600
   backoffLimit: 1
   template:
     spec:
@@ -116,6 +119,7 @@ metadata:
   namespace: ml
   labels: {pipeline: lora-finetune, project: social-moe}
 spec:
+  ttlSecondsAfterFinished: 600
   backoffLimit: 1
   template:
     spec:
@@ -151,6 +155,7 @@ metadata:
   namespace: ml
   labels: {pipeline: lora-finetune, project: bvtot}
 spec:
+  ttlSecondsAfterFinished: 600
   backoffLimit: 1
   template:
     spec:
