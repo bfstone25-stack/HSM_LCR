@@ -24,7 +24,7 @@ MLFLOW_URI   = os.getenv("MLFLOW_TRACKING_URI", "http://mlflow.infra.svc.cluster
 PUSHGW_URL   = os.getenv("PROMETHEUS_PUSHGATEWAY", "http://pushgateway.infra.svc.cluster.local:9091")
 GCS_BUCKET   = "gs://blaze-ml-models"
 BASE_MODEL   = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-N_EXPERIMENTS = 50
+N_EXPERIMENTS = int(os.getenv("N_EXPERIMENTS", "500"))
 
 # ── Evaluation prompts per project ────────────────────────────────────────────
 
@@ -306,7 +306,8 @@ def _load_model(project: str, use_lora: bool):
     if use_lora:
         from google.cloud import storage as gcs_lib
         bucket_name = "blaze-ml-models"
-        prefix = f"{project}/lora-adapter-v2/"
+        adapter_version = os.getenv("ADAPTER_VERSION", "lora-adapter-v2")
+        prefix = f"{project}/{adapter_version}/"
         with tempfile.TemporaryDirectory() as tmpdir:
             local_adapter = Path(tmpdir) / "adapter"
             local_adapter.mkdir(parents=True, exist_ok=True)
@@ -396,11 +397,38 @@ def _push_to_prometheus(job: str, metrics: dict):
         print(f"[{job}] Pushgateway unavailable: {e} (metrics still in MLflow)")
 
 
+def _get_prompts(project: str, n: int) -> list[str]:
+    """Get eval prompts: from datasets package if available (500), else hardcoded (50)."""
+    _ds_map = {
+        "hsm-lcr":    "training.datasets.hsm_lcr_data",
+        "recurlm":    "training.datasets.recurlm_data",
+        "rls":        "training.datasets.rls_data",
+        "social-moe": "training.datasets.social_moe_data",
+        "bvtot":      "training.datasets.bvtot_data",
+    }
+    try:
+        import importlib
+        mod = importlib.import_module(_ds_map[project])
+        samples = mod.generate()
+        prompts = []
+        for s in samples:
+            text = s.get("text", "")
+            user_part = text.split("<|assistant|>")[0]
+            user_part = user_part.replace("<|user|>", "").strip()
+            if len(user_part) > 20:
+                prompts.append(user_part)
+        print(f"[{project}] Using {len(prompts)} prompts from datasets package")
+        return prompts[:n]
+    except (ImportError, Exception) as e:
+        print(f"[{project}] Datasets import failed ({e}), using {len(EVAL_PROMPTS[project])} hardcoded prompts")
+        return EVAL_PROMPTS[project][:n]
+
+
 def evaluate(project: str):
     mlflow.set_tracking_uri(MLFLOW_URI)
     mlflow.set_experiment(f"eval-pre-post-{project}")
 
-    prompts = EVAL_PROMPTS[project][:N_EXPERIMENTS]
+    prompts = _get_prompts(project, N_EXPERIMENTS)
     results = {"base": [], "lora": []}
 
     print(f"\n[{project}] Loading BASE model for pre-finetune eval...")
@@ -460,7 +488,8 @@ def evaluate(project: str):
     print(f"  LoRA latency: {summary['lora_latency_ms_mean']:.0f}ms")
 
     # MLflow logging
-    with mlflow.start_run(run_name=f"{project}-eval-50exp"):
+    adapter_version = os.getenv("ADAPTER_VERSION", "lora-adapter-v2")
+    with mlflow.start_run(run_name=f"{project}-eval-{len(prompts)}exp-{adapter_version}"):
         mlflow.log_params({"project": project, "n_experiments": N_EXPERIMENTS, "base_model": BASE_MODEL})
         mlflow.log_metrics(summary)
         for i, (b, l) in enumerate(zip(results["base"], results["lora"])):
@@ -478,11 +507,17 @@ def evaluate(project: str):
     _push_to_prometheus(project, summary)
 
     # Save to GCS
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        json.dump({"project": project, "summary": summary, "results": results}, f, indent=2)
-        gcs_out = f"gs://blaze-ml-models/{project}/eval-results-v2.json"
-        subprocess.run(["gsutil", "cp", f.name, gcs_out], check=True)
-        print(f"[{project}] Eval results saved → {gcs_out}")
+    from google.cloud import storage as gcs_lib
+    adapter_version = os.getenv("ADAPTER_VERSION", "lora-adapter-v2")
+    result_version = adapter_version.replace("lora-adapter-", "eval-results-") + ".json"
+    gcs_client = gcs_lib.Client()
+    bucket = gcs_client.bucket("blaze-ml-models")
+    blob = bucket.blob(f"{project}/{result_version}")
+    blob.upload_from_string(
+        json.dumps({"project": project, "summary": summary, "results": results}, indent=2),
+        content_type="application/json"
+    )
+    print(f"[{project}] Eval results saved → gs://blaze-ml-models/{project}/{result_version}")
 
     return summary
 

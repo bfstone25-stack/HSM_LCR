@@ -30,6 +30,8 @@ spec:
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
+        - {name: N_EXPERIMENTS, value: "50"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -73,6 +75,8 @@ spec:
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
+        - {name: N_EXPERIMENTS, value: "50"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -116,6 +120,8 @@ spec:
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
+        - {name: N_EXPERIMENTS, value: "50"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -159,6 +165,8 @@ spec:
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
+        - {name: N_EXPERIMENTS, value: "50"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
@@ -202,6 +210,8 @@ spec:
         env:
         - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
         - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: ADAPTER_VERSION, value: "lora-adapter-v2"}
+        - {name: N_EXPERIMENTS, value: "50"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}

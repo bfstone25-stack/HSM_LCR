@@ -18,8 +18,13 @@ RUN pip install --no-cache-dir \
         datasets==3.0.0 \
         accelerate==0.34.0 \
         mlflow==2.16.0 \
-        bitsandbytes==0.43.3
+        bitsandbytes==0.43.3 \
+        google-cloud-storage==2.18.0
 
 COPY training/train_lora.py /app/train_lora.py
+COPY training/run_eval.py /app/run_eval.py
+COPY training/datasets/ /app/training/datasets/
+
+ENV PYTHONPATH=/app
 
 ENTRYPOINT ["python", "/app/train_lora.py"]
