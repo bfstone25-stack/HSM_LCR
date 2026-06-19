@@ -139,14 +139,22 @@ gsutil cat gs://blaze-ml-models/<project>/eval-results-v3.json | python3 -c \
 ## 5. 关闭集群（节省费用）
 
 ```bash
-# 先关GPU节点（最贵）
+# 第一步：先把所有deployment缩到0（否则pod会迁移到NAP节点，节点不会消失）
+kubectl scale deployment --all -n infra --replicas=0
+kubectl scale deployment --all -n ml --replicas=0
+
+# 第二步：关GPU节点（最贵）
 gcloud container clusters resize blaze-k8s --node-pool=t4-gpu-spot --num-nodes=0 --zone=us-central1-a --quiet
 
-# 再关系统节点（应用和dashboards全停）
+# 第三步：关系统节点
 gcloud container clusters resize blaze-k8s --node-pool=system-spot-pool --num-nodes=0 --zone=us-central1-a --quiet
+
+# NAP节点（gke-blaze-k8s-nap-*）会在10-15分钟内自动消失，不用管
 ```
 
-**⚠️ 不要依赖自动伸缩器缩容GPU节点，要手动执行！（自动伸缩不可靠）**
+**⚠️ 两个重要注意事项：**
+- **不要依赖自动伸缩器缩容GPU节点，要手动执行！**
+- **必须先scale deployment到0，再缩node pool，否则pod会让NAP自动补节点**
 
 ---
 
