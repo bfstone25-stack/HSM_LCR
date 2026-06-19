@@ -457,6 +457,7 @@ spec:
       containers:
       - name: portainer
         image: portainer/portainer-ce:latest
+        args: ["--admin-password=$2b$12$y7Pif8BBTqSToNB/DCkMQuDSfaX.7dyp3lDymDf0kNWcyAvIYAH9O"]
         ports:
         - {containerPort: 9000, name: http}
         resources:
