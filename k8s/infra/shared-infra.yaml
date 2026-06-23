@@ -426,9 +426,16 @@ spec:
         - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "false"}
         - {name: AIRFLOW__WEBSERVER__SECRET_KEY, value: "blaze-airflow-secret-2026"}
         ports: [{containerPort: 8080}]
+        volumeMounts:
+        - name: dag-files
+          mountPath: /opt/airflow/dags
         resources:
           requests: {cpu: "250m", memory: "512Mi"}
           limits: {cpu: "2", memory: "4Gi"}
+      volumes:
+      - name: dag-files
+        configMap:
+          name: airflow-training-dag
 ---
 apiVersion: v1
 kind: Service
