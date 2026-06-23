@@ -152,12 +152,13 @@ spec:
         ports: [{containerPort: 9090}]
         securityContext:
           runAsUser: 65534
-          fsGroup: 65534
         volumeMounts:
         - name: config
           mountPath: /etc/prometheus
         - name: data
           mountPath: /prometheus
+      securityContext:
+        fsGroup: 65534
       volumes:
       - name: config
         configMap:
