@@ -48,6 +48,13 @@ spec:
         - {name: POSTGRES_PASSWORD, value: password}
         - {name: POSTGRES_DB, value: mlflow}
         ports: [{containerPort: 5432}]
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: postgres-data
 ---
 apiVersion: v1
 kind: Service
@@ -138,15 +145,26 @@ spec:
       containers:
       - name: prometheus
         image: prom/prometheus:v2.51.0
-        args: ["--config.file=/etc/prometheus/prometheus.yml"]
+        args:
+        - --config.file=/etc/prometheus/prometheus.yml
+        - --storage.tsdb.path=/prometheus
+        - --web.enable-admin-api
         ports: [{containerPort: 9090}]
+        securityContext:
+          runAsUser: 65534
+          fsGroup: 65534
         volumeMounts:
         - name: config
           mountPath: /etc/prometheus
+        - name: data
+          mountPath: /prometheus
       volumes:
       - name: config
         configMap:
           name: prometheus-config
+      - name: data
+        persistentVolumeClaim:
+          claimName: prometheus-data
 ---
 apiVersion: v1
 kind: Service
@@ -177,6 +195,17 @@ spec:
         env:
         - {name: GF_SECURITY_ADMIN_PASSWORD, value: admin}
         ports: [{containerPort: 3000}]
+        securityContext:
+          runAsUser: 472
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/grafana
+      securityContext:
+        fsGroup: 472
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: grafana-data
 ---
 apiVersion: v1
 kind: Service
@@ -339,7 +368,6 @@ spec:
     metadata:
       labels: {app: neo4j}
     spec:
-      containers:
       enableServiceLinks: false
       containers:
       - name: neo4j
@@ -353,6 +381,13 @@ spec:
         resources:
           requests: {cpu: "250m", memory: "512Mi"}
           limits: {cpu: "2", memory: "4Gi"}
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: neo4j-data
 ---
 apiVersion: v1
 kind: Service
@@ -382,7 +417,7 @@ spec:
       containers:
       - name: airflow
         image: apache/airflow:2.9.1
-        command: ["sh", "-c", "airflow db init && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true && airflow webserver & airflow scheduler"]
+        command: ["sh", "-c", "pip install apache-airflow-providers-cncf-kubernetes -q && airflow db init && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true && airflow webserver & airflow scheduler"]
         env:
         - {name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor}
         - {name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, value: "postgresql+psycopg2://admin:password@postgres.infra.svc.cluster.local:5432/airflow"}
@@ -515,6 +550,8 @@ spec:
         - {name: NEXTAUTH_SECRET, value: "blaze-langfuse-secret-2026"}
         - {name: SALT, value: "blaze-langfuse-salt-2026"}
         - {name: TELEMETRY_ENABLED, value: "false"}
+        - {name: REDIS_HOST, value: "redis.infra.svc.cluster.local"}
+        - {name: REDIS_PORT, value: "6379"}
         ports: [{containerPort: 3000}]
         resources:
           requests: {cpu: "250m", memory: "512Mi"}

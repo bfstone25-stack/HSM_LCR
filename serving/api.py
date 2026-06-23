@@ -29,7 +29,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from config.settings import settings
-from observability.monitor import REQUEST_COUNT, get_tracer, start_metrics_server
+from observability.monitor import REQUEST_COUNT, get_tracer, get_langfuse, track_llm_call, start_metrics_server
 from orchestrator.lcr_workflow import build_lcr_workflow
 from serving.middleware.auth import AuthRateLimitMiddleware
 
@@ -53,8 +53,9 @@ async def lifespan(app: FastAPI):
     # Start Prometheus scrape endpoint on a separate port
     start_metrics_server()
 
-    # Lazy-init OpenTelemetry tracer
+    # Lazy-init OpenTelemetry tracer + Langfuse
     get_tracer()
+    get_langfuse()
 
     yield
 
@@ -142,10 +143,19 @@ async def reason(req: ReasonRequest, request: Request):
 
         # ── Run workflow (in thread — invoke is synchronous) ──────────────
         try:
-            result_state = await asyncio.to_thread(
-                lcr_app.invoke,
-                {"doc_id": req.doc_id, "query": req.query},
-            )
+            with track_llm_call(
+                name="lcr-reason",
+                prompt=req.query,
+                model="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                metadata={"doc_id": req.doc_id, "request_id": request.state.request_id},
+            ) as llm_ctx:
+                result_state = await asyncio.to_thread(
+                    lcr_app.invoke,
+                    {"doc_id": req.doc_id, "query": req.query},
+                )
+                llm_ctx["output"] = result_state.get("final_answer", "")
+                llm_ctx["input_tokens"] = len(req.query.split())
+                llm_ctx["output_tokens"] = len(llm_ctx["output"].split())
         except Exception as exc:
             logger.exception("LCR workflow failed for doc_id=%s: %s", req.doc_id, exc)
             REQUEST_COUNT.labels(status="error").inc()

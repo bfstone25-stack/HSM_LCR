@@ -244,8 +244,11 @@ case "${1:-up}" in
         # Usage: bash scripts/dev-k8s.sh train
         gcloud container clusters get-credentials "$CLUSTER" --zone="$ZONE" --quiet
         TAG=${TAG:-$(cat /tmp/k8s_image_tag 2>/dev/null || echo "latest")}
-        log "Ensuring GCS bucket exists..."
+        log "Ensuring GCS bucket exists with correct permissions..."
         gsutil ls gs://blaze-ml-models 2>/dev/null || gsutil mb -l us-central1 gs://blaze-ml-models
+        PROJECT=$(gcloud config get-value project)
+        SA="${PROJECT_NUMBER:-$(gcloud projects describe $PROJECT --format='value(projectNumber)')}-compute@developer.gserviceaccount.com"
+        gsutil iam ch serviceAccount:${SA}:objectAdmin gs://blaze-ml-models 2>/dev/null || true
         log "Submitting training jobs (tag: $TAG)..."
         MANIFESTS_DIR="$(dirname "$0")/../k8s"
         kubectl delete jobs -n ml -l pipeline=lora-finetune --ignore-not-found=true 2>/dev/null
