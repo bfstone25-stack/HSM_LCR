@@ -43,6 +43,25 @@ fi
 echo "[2/8] 配置kubectl..."
 gcloud container clusters get-credentials ${GKE_CLUSTER} --zone=${GKE_ZONE} --project=${GCP_PROJECT}
 
+# ── 1b. 创建T4 GPU节点池 (如果不存在) ────────────────────────────────────────
+echo "[1b] 检查T4 GPU节点池..."
+if ! gcloud container node-pools describe t4-gpu-spot --cluster=${GKE_CLUSTER} --zone=${GKE_ZONE} --quiet &>/dev/null; then
+    echo "  创建t4-gpu-spot节点池..."
+    gcloud container node-pools create t4-gpu-spot \
+        --cluster=${GKE_CLUSTER} --zone=${GKE_ZONE} \
+        --machine-type=n1-standard-4 \
+        --accelerator=type=nvidia-tesla-t4,count=1 \
+        --num-nodes=1 --spot \
+        --disk-size=100GB --disk-type=pd-standard \
+        --enable-autoscaling --min-nodes=0 --max-nodes=1 \
+        --node-taints=nvidia.com/gpu=present:NoSchedule \
+        --scopes=cloud-platform \
+        --quiet
+    echo "  ✓ T4 GPU节点池已创建"
+else
+    echo "  ✓ T4 GPU节点池已存在"
+fi
+
 # ── 2b. 授权compute SA访问GCS bucket (必须，否则eval pod 403) ─────────────────
 echo "[2b] 授权compute SA访问GCS..."
 PROJECT_NUMBER=$(gcloud projects describe ${GCP_PROJECT} --format="value(projectNumber)")
