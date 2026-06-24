@@ -1,8 +1,7 @@
-# ── 50-experiment pre/post LoRA evaluation jobs ──────────────────────────────
-# Runs after training jobs complete.
-# Each job: loads base TinyLlama + LoRA adapter from GCS, runs 50 prompts,
-# logs metrics to MLflow + Prometheus pushgateway, saves JSON to GCS.
-# Script injected via ConfigMap (no image rebuild needed).
+# ── 50-sample LoRA eval jobs (N_EXPERIMENTS=50 for speed) ────────────────────
+# Each job: loads TinyLlama + LoRA adapter → 50 prompts → logs to
+# MLflow, Prometheus Pushgateway, Langfuse, Jaeger (OTEL)
+# run-eval-script ConfigMap 由 run-eval-configmap.yaml 单独创建
 ---
 apiVersion: batch/v1
 kind: Job
@@ -19,36 +18,34 @@ spec:
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-tesla-t4
       tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
       containers:
       - name: evaluator
         image: REGISTRY/trainer:IMAGE_TAG
         command: ["python", "/app/run_eval.py"]
         args: ["--project", "hsm-lcr"]
         env:
-        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
-        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
-        - {name: ADAPTER_VERSION, value: "lora-adapter-v3"}
-        - {name: N_EXPERIMENTS, value: "500"}
-        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: MLFLOW_TRACKING_URI,       value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY,    value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: LANGFUSE_HOST,             value: "http://langfuse.infra.svc.cluster.local:3000"}
+        - {name: LANGFUSE_PUBLIC_KEY,       value: "pk-lf-local-eval"}
+        - {name: LANGFUSE_SECRET_KEY,       value: "sk-lf-local-eval"}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://jaeger.infra.svc.cluster.local:4317"}
+        - {name: ADAPTER_VERSION,           value: "lora-adapter-v3"}
+        - {name: N_EXPERIMENTS,             value: "50"}
+        - {name: PYTHONUNBUFFERED,          value: "1"}
+        - {name: GIT_PYTHON_REFRESH,        value: "quiet"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
         volumeMounts:
-        - name: hf-cache
-          mountPath: /root/.cache/huggingface
-        - name: eval-script
-          mountPath: /app/run_eval.py
-          subPath: run_eval.py
+        - {name: hf-cache,    mountPath: /root/.cache/huggingface}
+        - {name: eval-script, mountPath: /app/run_eval.py, subPath: run_eval.py}
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hf-cache-pvc
+        persistentVolumeClaim: {claimName: hf-cache-pvc}
       - name: eval-script
-        configMap:
-          name: run-eval-script
+        configMap: {name: run-eval-script}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -65,36 +62,34 @@ spec:
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-tesla-t4
       tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
       containers:
       - name: evaluator
         image: REGISTRY/trainer:IMAGE_TAG
         command: ["python", "/app/run_eval.py"]
         args: ["--project", "recurlm"]
         env:
-        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
-        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
-        - {name: ADAPTER_VERSION, value: "lora-adapter-v3"}
-        - {name: N_EXPERIMENTS, value: "500"}
-        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: MLFLOW_TRACKING_URI,       value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY,    value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: LANGFUSE_HOST,             value: "http://langfuse.infra.svc.cluster.local:3000"}
+        - {name: LANGFUSE_PUBLIC_KEY,       value: "pk-lf-local-eval"}
+        - {name: LANGFUSE_SECRET_KEY,       value: "sk-lf-local-eval"}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://jaeger.infra.svc.cluster.local:4317"}
+        - {name: ADAPTER_VERSION,           value: "lora-adapter-v3"}
+        - {name: N_EXPERIMENTS,             value: "50"}
+        - {name: PYTHONUNBUFFERED,          value: "1"}
+        - {name: GIT_PYTHON_REFRESH,        value: "quiet"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
         volumeMounts:
-        - name: hf-cache
-          mountPath: /root/.cache/huggingface
-        - name: eval-script
-          mountPath: /app/run_eval.py
-          subPath: run_eval.py
+        - {name: hf-cache,    mountPath: /root/.cache/huggingface}
+        - {name: eval-script, mountPath: /app/run_eval.py, subPath: run_eval.py}
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hf-cache-pvc
+        persistentVolumeClaim: {claimName: hf-cache-pvc}
       - name: eval-script
-        configMap:
-          name: run-eval-script
+        configMap: {name: run-eval-script}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -111,36 +106,34 @@ spec:
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-tesla-t4
       tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
       containers:
       - name: evaluator
         image: REGISTRY/trainer:IMAGE_TAG
         command: ["python", "/app/run_eval.py"]
         args: ["--project", "rls"]
         env:
-        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
-        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
-        - {name: ADAPTER_VERSION, value: "lora-adapter-v3"}
-        - {name: N_EXPERIMENTS, value: "500"}
-        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: MLFLOW_TRACKING_URI,       value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY,    value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: LANGFUSE_HOST,             value: "http://langfuse.infra.svc.cluster.local:3000"}
+        - {name: LANGFUSE_PUBLIC_KEY,       value: "pk-lf-local-eval"}
+        - {name: LANGFUSE_SECRET_KEY,       value: "sk-lf-local-eval"}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://jaeger.infra.svc.cluster.local:4317"}
+        - {name: ADAPTER_VERSION,           value: "lora-adapter-v3"}
+        - {name: N_EXPERIMENTS,             value: "50"}
+        - {name: PYTHONUNBUFFERED,          value: "1"}
+        - {name: GIT_PYTHON_REFRESH,        value: "quiet"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
         volumeMounts:
-        - name: hf-cache
-          mountPath: /root/.cache/huggingface
-        - name: eval-script
-          mountPath: /app/run_eval.py
-          subPath: run_eval.py
+        - {name: hf-cache,    mountPath: /root/.cache/huggingface}
+        - {name: eval-script, mountPath: /app/run_eval.py, subPath: run_eval.py}
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hf-cache-pvc
+        persistentVolumeClaim: {claimName: hf-cache-pvc}
       - name: eval-script
-        configMap:
-          name: run-eval-script
+        configMap: {name: run-eval-script}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -157,36 +150,34 @@ spec:
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-tesla-t4
       tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
       containers:
       - name: evaluator
         image: REGISTRY/trainer:IMAGE_TAG
         command: ["python", "/app/run_eval.py"]
         args: ["--project", "social-moe"]
         env:
-        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
-        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
-        - {name: ADAPTER_VERSION, value: "lora-adapter-v3"}
-        - {name: N_EXPERIMENTS, value: "500"}
-        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: MLFLOW_TRACKING_URI,       value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY,    value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: LANGFUSE_HOST,             value: "http://langfuse.infra.svc.cluster.local:3000"}
+        - {name: LANGFUSE_PUBLIC_KEY,       value: "pk-lf-local-eval"}
+        - {name: LANGFUSE_SECRET_KEY,       value: "sk-lf-local-eval"}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://jaeger.infra.svc.cluster.local:4317"}
+        - {name: ADAPTER_VERSION,           value: "lora-adapter-v3"}
+        - {name: N_EXPERIMENTS,             value: "50"}
+        - {name: PYTHONUNBUFFERED,          value: "1"}
+        - {name: GIT_PYTHON_REFRESH,        value: "quiet"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
         volumeMounts:
-        - name: hf-cache
-          mountPath: /root/.cache/huggingface
-        - name: eval-script
-          mountPath: /app/run_eval.py
-          subPath: run_eval.py
+        - {name: hf-cache,    mountPath: /root/.cache/huggingface}
+        - {name: eval-script, mountPath: /app/run_eval.py, subPath: run_eval.py}
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hf-cache-pvc
+        persistentVolumeClaim: {claimName: hf-cache-pvc}
       - name: eval-script
-        configMap:
-          name: run-eval-script
+        configMap: {name: run-eval-script}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -203,33 +194,31 @@ spec:
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-tesla-t4
       tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
       containers:
       - name: evaluator
         image: REGISTRY/trainer:IMAGE_TAG
         command: ["python", "/app/run_eval.py"]
         args: ["--project", "bvtot"]
         env:
-        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
-        - {name: PROMETHEUS_PUSHGATEWAY, value: "http://pushgateway.infra.svc.cluster.local:9091"}
-        - {name: ADAPTER_VERSION, value: "lora-adapter-v3"}
-        - {name: N_EXPERIMENTS, value: "500"}
-        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: MLFLOW_TRACKING_URI,       value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PROMETHEUS_PUSHGATEWAY,    value: "http://pushgateway.infra.svc.cluster.local:9091"}
+        - {name: LANGFUSE_HOST,             value: "http://langfuse.infra.svc.cluster.local:3000"}
+        - {name: LANGFUSE_PUBLIC_KEY,       value: "pk-lf-local-eval"}
+        - {name: LANGFUSE_SECRET_KEY,       value: "sk-lf-local-eval"}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://jaeger.infra.svc.cluster.local:4317"}
+        - {name: ADAPTER_VERSION,           value: "lora-adapter-v3"}
+        - {name: N_EXPERIMENTS,             value: "50"}
+        - {name: PYTHONUNBUFFERED,          value: "1"}
+        - {name: GIT_PYTHON_REFRESH,        value: "quiet"}
         resources:
           requests: {cpu: "2", memory: "8Gi", "nvidia.com/gpu": "1"}
           limits:   {cpu: "4", memory: "16Gi", "nvidia.com/gpu": "1"}
         volumeMounts:
-        - name: hf-cache
-          mountPath: /root/.cache/huggingface
-        - name: eval-script
-          mountPath: /app/run_eval.py
-          subPath: run_eval.py
+        - {name: hf-cache,    mountPath: /root/.cache/huggingface}
+        - {name: eval-script, mountPath: /app/run_eval.py, subPath: run_eval.py}
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hf-cache-pvc
+        persistentVolumeClaim: {claimName: hf-cache-pvc}
       - name: eval-script
-        configMap:
-          name: run-eval-script
+        configMap: {name: run-eval-script}
