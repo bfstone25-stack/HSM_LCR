@@ -22,6 +22,13 @@ log "Step 1/7: 重建GKE cluster"
 bash scripts/rebuild-cluster.sh "${IMAGE_TAG}"
 
 # ── Step 2: 添加 Pushgateway (Prometheus需要它接收eval metrics) ───────────────
+# 确保compute SA有GCS权限 (每次都跑，幂等)
+PROJECT_NUMBER=$(gcloud projects describe ${GCP_PROJECT} --format="value(projectNumber)")
+SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+gcloud storage buckets add-iam-policy-binding gs://blaze-ml-models \
+    --member="serviceAccount:${SA}" --role=roles/storage.objectAdmin --quiet 2>/dev/null || true
+log "  ✓ GCS IAM: ${SA} -> storage.objectAdmin"
+
 log "Step 2/7: 部署Prometheus Pushgateway"
 kubectl apply -n infra -f - << KEOF
 apiVersion: apps/v1
