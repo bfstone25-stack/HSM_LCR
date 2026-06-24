@@ -62,14 +62,21 @@ else
     echo "  ✓ T4 GPU节点池已存在"
 fi
 
-# ── 2b. 授权compute SA访问GCS bucket (必须，否则eval pod 403) ─────────────────
-echo "[2b] 授权compute SA访问GCS..."
+# ── 2b. 配置Workload Identity + 授权GCS (必须，否则eval pod 403) ──────────────
+echo "[2b] 配置Workload Identity和GCS权限..."
 PROJECT_NUMBER=$(gcloud projects describe ${GCP_PROJECT} --format="value(projectNumber)")
 SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+# 授权bucket访问
 gcloud storage buckets add-iam-policy-binding gs://blaze-ml-models \
-    --member="serviceAccount:${SA}" \
-    --role=roles/storage.objectAdmin --quiet 2>/dev/null || true
-echo "  ✓ ${SA} -> storage.objectAdmin on gs://blaze-ml-models"
+    --member="serviceAccount:${SA}" --role=roles/storage.objectAdmin --quiet 2>/dev/null || true
+# 配置WI: 允许ml/default KSA使用compute SA
+kubectl annotate serviceaccount default -n ml \
+    iam.gke.io/gcp-service-account=${SA} --overwrite 2>/dev/null || true
+gcloud iam service-accounts add-iam-policy-binding ${SA} \
+    --role=roles/iam.workloadIdentityUser \
+    --member="serviceAccount:${GCP_PROJECT}.svc.id.goog[ml/default]" \
+    --project=${GCP_PROJECT} --quiet 2>/dev/null || true
+echo "  ✓ WI: ml/default -> ${SA} -> storage.objectAdmin"
 
 # ── 3. 创建Namespaces ─────────────────────────────────────────────────────────
 echo "[3/8] 创建Namespaces..."
