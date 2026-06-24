@@ -403,6 +403,8 @@ spec:
   - {name: bolt, port: 7687}
 ---
 # ── Airflow ────────────────────────────────────────────────────────────────────
+# Note: postgres airflow database must exist before deploying.
+# Run: kubectl exec -n infra <postgres-pod> -- psql -U admin -d mlflow -c "CREATE DATABASE airflow;"
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -416,26 +418,40 @@ spec:
     metadata:
       labels: {app: airflow}
     spec:
-      containers:
-      - name: airflow
+      initContainers:
+      - name: db-init
         image: apache/airflow:2.9.1
-        command: ["sh", "-c", "pip install apache-airflow-providers-cncf-kubernetes -q && airflow db init && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true && airflow webserver & airflow scheduler"]
+        command: ["sh", "-c", "pip install apache-airflow-providers-cncf-kubernetes -q && cp /dag-source/*.py /opt/airflow/dags/ && airflow db migrate && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true"]
         env:
         - {name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor}
         - {name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, value: "postgresql+psycopg2://admin:password@postgres.infra.svc.cluster.local:5432/airflow"}
         - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "false"}
         - {name: AIRFLOW__WEBSERVER__SECRET_KEY, value: "blaze-airflow-secret-2026"}
+        - {name: AIRFLOW__CORE__DAGS_FOLDER, value: /opt/airflow/dags}
+        volumeMounts:
+        - {name: dag-source, mountPath: /dag-source}
+        - {name: dags-rw,    mountPath: /opt/airflow/dags}
+      containers:
+      - name: airflow
+        image: apache/airflow:2.9.1
+        command: ["sh", "-c", "airflow webserver & airflow scheduler"]
+        env:
+        - {name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor}
+        - {name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, value: "postgresql+psycopg2://admin:password@postgres.infra.svc.cluster.local:5432/airflow"}
+        - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "false"}
+        - {name: AIRFLOW__WEBSERVER__SECRET_KEY, value: "blaze-airflow-secret-2026"}
+        - {name: AIRFLOW__CORE__DAGS_FOLDER, value: /opt/airflow/dags}
         ports: [{containerPort: 8080}]
         volumeMounts:
-        - name: dag-files
-          mountPath: /opt/airflow/dags
+        - {name: dags-rw, mountPath: /opt/airflow/dags}
         resources:
           requests: {cpu: "250m", memory: "512Mi"}
           limits: {cpu: "2", memory: "4Gi"}
       volumes:
-      - name: dag-files
-        configMap:
-          name: airflow-training-dag
+      - name: dag-source
+        configMap: {name: airflow-training-dag}
+      - name: dags-rw
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -561,6 +577,15 @@ spec:
         - {name: TELEMETRY_ENABLED, value: "false"}
         - {name: REDIS_HOST, value: "redis.infra.svc.cluster.local"}
         - {name: REDIS_PORT, value: "6379"}
+        - {name: LANGFUSE_INIT_ORG_ID, value: "blaze-org"}
+        - {name: LANGFUSE_INIT_ORG_NAME, value: "Blaze"}
+        - {name: LANGFUSE_INIT_PROJECT_ID, value: "blaze-project"}
+        - {name: LANGFUSE_INIT_PROJECT_NAME, value: "HSM-LCR"}
+        - {name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY, value: "pk-lf-blaze2026"}
+        - {name: LANGFUSE_INIT_PROJECT_SECRET_KEY, value: "sk-lf-blaze2026"}
+        - {name: LANGFUSE_INIT_USER_EMAIL, value: "bfstone25@gmail.com"}
+        - {name: LANGFUSE_INIT_USER_NAME, value: "blaze"}
+        - {name: LANGFUSE_INIT_USER_PASSWORD, value: "blaze2026"}
         ports: [{containerPort: 3000}]
         resources:
           requests: {cpu: "250m", memory: "512Mi"}
