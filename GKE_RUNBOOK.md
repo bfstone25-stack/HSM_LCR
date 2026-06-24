@@ -63,8 +63,11 @@ gcloud container node-pools create t4-gpu-spot \
     --disk-type=pd-standard \
     --enable-autoscaling --min-nodes=0 --max-nodes=1 \
     --node-taints=nvidia.com/gpu=present:NoSchedule \
+    --scopes=cloud-platform \
     --quiet
 ```
+
+**坑0 - GCS权限403**: 不加`--scopes=cloud-platform`，eval pod无法读写GCS（下载adapter/上传结果全部403）。这是最容易漏的坑。
 
 **坑1 - SSD配额**: 默认disk是SSD，us-central1 限额500GB会超。必须用 `--disk-type=pd-standard`（HDD）。
 
