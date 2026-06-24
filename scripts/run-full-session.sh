@@ -106,25 +106,29 @@ for d in docs:
         print(yaml.dump(d))
 " | kubectl apply -f -
     
-    echo "    Waiting for eval-${PROJECT} to complete..."
-    # 轮询等待 (避免http2 timeout问题)
+    echo "    Waiting for eval-${PROJECT} to complete (max 30min)..."
+    EVAL_OK=0
     for tick in $(seq 1 60); do
-        STATUS=$(kubectl get job eval-${PROJECT} -n ml -o jsonpath={.status.succeeded} 2>/dev/null || echo "0")
-        FAILED=$(kubectl get job eval-${PROJECT} -n ml -o jsonpath={.status.failed} 2>/dev/null || echo "0")
+        STATUS=$(kubectl get job eval-${PROJECT} -n ml -o jsonpath='{.status.succeeded}' 2>/dev/null || echo "0")
+        FAILED=$(kubectl get job eval-${PROJECT} -n ml -o jsonpath='{.status.failed}' 2>/dev/null || echo "0")
+        CONDITIONS=$(kubectl get job eval-${PROJECT} -n ml -o jsonpath='{.status.conditions[*].type}' 2>/dev/null || echo "")
         if [ "${STATUS}" = "1" ]; then
             echo "    ✓ ${PROJECT} eval 完成"
+            EVAL_OK=1
             break
         fi
-        if [ "${FAILED:-0}" -ge "1" ]; then
-            echo "    ✗ ${PROJECT} eval 失败，查看日志:"
-            kubectl logs -n ml job/eval-${PROJECT} --tail=30 2>/dev/null || true
+        # job彻底Failed (重试次数耗尽) — 记录日志但继续跑其他项目
+        if echo "${CONDITIONS}" | grep -q "Failed"; then
+            echo "    ✗ ${PROJECT} eval 最终失败，日志:"
+            kubectl logs -n ml job/eval-${PROJECT} --tail=20 2>/dev/null || true
             break
         fi
         sleep 30
     done
+    [ "${EVAL_OK}" = "0" ] && echo "    ⚠ ${PROJECT} 未完成，继续下一个项目"
 done
 
-log "Step 5/7: 所有eval完成"
+log "Step 5/7: 所有eval已处理 (成功或记录失败，继续export+删cluster)"
 
 # ── Step 6: 导出所有数据 ──────────────────────────────────────────────────────
 log "Step 6/7: 导出dashboard数据"

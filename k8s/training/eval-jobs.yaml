@@ -11,7 +11,7 @@ metadata:
   labels: {pipeline: lora-eval, project: hsm-lcr}
 spec:
   ttlSecondsAfterFinished: 600
-  backoffLimit: 1
+  backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
@@ -55,7 +55,7 @@ metadata:
   labels: {pipeline: lora-eval, project: recurlm}
 spec:
   ttlSecondsAfterFinished: 600
-  backoffLimit: 1
+  backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
@@ -99,7 +99,7 @@ metadata:
   labels: {pipeline: lora-eval, project: rls}
 spec:
   ttlSecondsAfterFinished: 600
-  backoffLimit: 1
+  backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
@@ -143,7 +143,7 @@ metadata:
   labels: {pipeline: lora-eval, project: social-moe}
 spec:
   ttlSecondsAfterFinished: 600
-  backoffLimit: 1
+  backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
@@ -187,7 +187,7 @@ metadata:
   labels: {pipeline: lora-eval, project: bvtot}
 spec:
   ttlSecondsAfterFinished: 600
-  backoffLimit: 1
+  backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
