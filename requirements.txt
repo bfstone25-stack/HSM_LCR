@@ -47,3 +47,4 @@ peft>=0.10.0
 accelerate>=0.29.0
 datasets>=2.19.0
 trl>=0.8.0
+google-cloud-storage>=2.14.0
