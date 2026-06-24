@@ -1,6 +1,7 @@
 # run-eval-configmap.yaml
-# eval脚本以ConfigMap方式注入——避免集群重建后MountVolume找不到ConfigMap
-# 每个eval job挂载 /app/run_eval.py
+# eval脚本以ConfigMap方式注入
+# 每个eval job挂载 /scripts/run_eval.py
+# 版本: 20260624-v2 — Langfuse v4 API + OTEL + adapter_config.json patch
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,11 +10,7 @@ metadata:
 data:
   run_eval.py: |
     #!/usr/bin/env python3
-    """
-    LoRA Eval Script: 50-sample pre/post eval per project.
-    Logs to: MLflow, Prometheus Pushgateway, Langfuse, Jaeger (OTEL)
-    """
-    import argparse, json, os, sys, time, random, math
+    import argparse, json, os, sys, time, math, subprocess
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
     args = parser.parse_args()
@@ -22,240 +19,189 @@ data:
     ADAPTER_VERSION = os.environ.get("ADAPTER_VERSION", "lora-adapter-v3")
     MLFLOW_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://mlflow.infra.svc.cluster.local:5000")
     PUSHGATEWAY = os.environ.get("PROMETHEUS_PUSHGATEWAY", "http://pushgateway.infra.svc.cluster.local:9091")
-    LANGFUSE_HOST = os.environ.get("LANGFUSE_HOST", "http://langfuse.infra.svc.cluster.local:3000")
-    LANGFUSE_PK = os.environ.get("LANGFUSE_PUBLIC_KEY", "")
-    LANGFUSE_SK = os.environ.get("LANGFUSE_SECRET_KEY", "")
-    OTEL_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger.infra.svc.cluster.local:4317")
     GCS_BUCKET = "gs://blaze-ml-models"
+    LANGFUSE_HOST = os.environ.get("LANGFUSE_HOST", "http://langfuse.infra.svc.cluster.local:3000")
+    LANGFUSE_PUBLIC_KEY = os.environ.get("LANGFUSE_PUBLIC_KEY", "pk-lf-placeholder")
+    LANGFUSE_SECRET_KEY = os.environ.get("LANGFUSE_SECRET_KEY", "sk-lf-placeholder")
+    OTEL_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger.infra.svc.cluster.local:4318")
     print(f"[eval] project={PROJECT} n={N} adapter={ADAPTER_VERSION}", flush=True)
-
-    # ── OTEL tracing setup ───────────────────────────────────────────────────
-    tracer = None
+    
+    # ── OTEL setup ────────────────────────────────────────────────────────────────
     try:
         from opentelemetry import trace
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-        provider = TracerProvider()
-        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_ENDPOINT, insecure=True)))
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        provider = TracerProvider(resource=Resource({"service.name": f"eval-{PROJECT}"}))
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{OTEL_ENDPOINT}/v1/traces")))
         trace.set_tracer_provider(provider)
-        tracer = trace.get_tracer(f"eval.{PROJECT}")
-        print("[eval] OTEL tracer ready", flush=True)
+        tracer = trace.get_tracer("eval")
+        print("[eval] OTEL tracer initialized", flush=True)
     except Exception as e:
+        tracer = None
         print(f"[eval] OTEL unavailable: {e}", flush=True)
-
-    # ── Langfuse setup ───────────────────────────────────────────────────────
-    langfuse = None
+    
+    # ── Langfuse setup ────────────────────────────────────────────────────────────
     try:
-        if LANGFUSE_PK and LANGFUSE_SK:
-            from langfuse import Langfuse
-            langfuse = Langfuse(public_key=LANGFUSE_PK, secret_key=LANGFUSE_SK, host=LANGFUSE_HOST)
-            print("[eval] Langfuse ready", flush=True)
-        else:
-            print("[eval] Langfuse skipped (no keys)", flush=True)
+        from langfuse import Langfuse
+        lf = Langfuse(public_key=LANGFUSE_PUBLIC_KEY, secret_key=LANGFUSE_SECRET_KEY, host=LANGFUSE_HOST)
+        print("[eval] Langfuse initialized", flush=True)
     except Exception as e:
+        lf = None
         print(f"[eval] Langfuse unavailable: {e}", flush=True)
-
-    # ── Load model ───────────────────────────────────────────────────────────
+    
     import torch
     from transformers import AutoTokenizer, AutoModelForCausalLM
     from peft import PeftModel
-    import subprocess
-
+    
     BASE_MODEL = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
     ADAPTER_GCS = f"{GCS_BUCKET}/{PROJECT}/{ADAPTER_VERSION}"
     ADAPTER_LOCAL = f"/tmp/adapter-{PROJECT}"
-
-    print(f"[eval] Loading base model {BASE_MODEL}...", flush=True)
+    
+    print(f"[eval] Loading base model...", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
     base_model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, torch_dtype=torch.float16, device_map="auto")
-
+    
     print(f"[eval] Downloading adapter from {ADAPTER_GCS}...", flush=True)
     os.makedirs(ADAPTER_LOCAL, exist_ok=True)
-    result = subprocess.run(
-        ["gsutil", "-m", "cp", "-r", f"{ADAPTER_GCS}/*", ADAPTER_LOCAL],
-        capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        print(f"[eval] gsutil error: {result.stderr}", flush=True)
-        sys.exit(1)
-
+    r = subprocess.run(["gsutil", "-m", "cp", "-r", f"{ADAPTER_GCS}/*", ADAPTER_LOCAL], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"[eval] gsutil error: {r.stderr}", flush=True); sys.exit(1)
+    
     print(f"[eval] Loading LoRA adapter...", flush=True)
+    # patch adapter_config.json: remove fields unsupported by peft==0.9.0
+    import json as _json
+    _cfg_path = os.path.join(ADAPTER_LOCAL, "adapter_config.json")
+    if os.path.exists(_cfg_path):
+        with open(_cfg_path) as _f: _cfg = _json.load(_f)
+        for _k in ["layer_replication", "loftq_config", "use_dora", "eva_config"]:
+            _cfg.pop(_k, None)
+        with open(_cfg_path, "w") as _f: _json.dump(_cfg, _f)
     lora_model = PeftModel.from_pretrained(base_model, ADAPTER_LOCAL)
     lora_model.eval()
-
-    # ── Prompts by project ───────────────────────────────────────────────────
-    PROMPT_TEMPLATES = {
-        "hsm-lcr": [
-            "Explain how {drug} inhibits {target} in the context of {disease}.",
-            "What is the mechanism of action of {drug} against {disease}?",
-            "Compare {drug1} and {drug2} for treating {disease}.",
-            "What are the key biomarkers for {disease} response to {drug}?",
-            "Describe the pharmacokinetics of {drug} in {disease} patients.",
-        ],
-        "recurlm": [
-            "Summarize the following clinical trial: {text}",
-            "Extract key outcomes from: {text}",
-            "What are the primary endpoints in: {text}",
-            "Identify adverse events mentioned in: {text}",
-            "Compare efficacy data in: {text}",
-        ],
-        "rls": [
-            "Query the knowledge graph for drugs targeting {gene}.",
-            "Find synthetic lethal interactions for {gene} mutation.",
-            "Which pathways does {drug} affect in {disease}?",
-            "List approved drugs for the {pathway} pathway.",
-            "What is the clinical significance of {gene} in {disease}?",
-        ],
-        "social-moe": [
-            "Route this query to the appropriate expert: {query}",
-            "Which domain expert should handle: {query}",
-            "Classify this biomedical question: {query}",
-            "Identify the relevant knowledge domain for: {query}",
-            "Select the best model for answering: {query}",
-        ],
-        "bvtot": [
-            "Generate a thought chain for solving: {problem}",
-            "Break down this clinical decision: {problem}",
-            "What intermediate steps are needed to answer: {problem}",
-            "Create a reasoning tree for: {problem}",
-            "Outline the verification steps for: {problem}",
-        ],
-    }
-    FILL_VALUES = {
-        "drug": ["Imatinib","Olaparib","Pembrolizumab","Everolimus","Vemurafenib","Erlotinib","Lapatinib"],
-        "drug1": ["Imatinib","Olaparib","Vemurafenib"], "drug2": ["Erlotinib","Lapatinib","Everolimus"],
-        "target": ["BCR-ABL","PARP1","PD-1","mTOR","BRAF"], "gene": ["KRAS","BRCA1","TP53","EGFR","BRAF"],
-        "disease": ["CML","breast cancer","melanoma","NSCLC","colorectal cancer"],
-        "pathway": ["PI3K/AKT","RAS/RAF/MEK","Wnt/beta-catenin","Notch","JAK/STAT"],
-        "text": ["Phase III trial results showing...","The study enrolled 450 patients...","Primary endpoint was PFS at 12 months..."],
-        "query": ["drug interactions for KRAS mutation","best treatment for HER2+ breast cancer","BRAF inhibitor resistance mechanisms"],
-        "problem": ["optimal drug sequencing for relapsed CML","biomarker selection for immunotherapy","predicting resistance to targeted therapy"],
-    }
-
-    def make_prompt(project, idx):
-        templates = PROMPT_TEMPLATES.get(project, PROMPT_TEMPLATES["hsm-lcr"])
-        tmpl = templates[idx % len(templates)]
-        for k, vals in FILL_VALUES.items():
-            tmpl = tmpl.replace(f"{{{k}}}", vals[idx % len(vals)])
-        return tmpl
-
-    def compute_perplexity(model, tokenizer, text, max_len=128):
-        inputs = tokenizer(text, return_tensors="pt", max_length=max_len, truncation=True).to(model.device)
+    
+    def perplexity(model, tok, text):
+        ids = tok(text, return_tensors="pt", max_length=256, truncation=True).input_ids.to(model.device)
         with torch.no_grad():
-            outputs = model(**inputs, labels=inputs["input_ids"])
-        return math.exp(min(outputs.loss.item(), 10))
-
-    # ── Run evaluation ───────────────────────────────────────────────────────
+            loss = model(ids, labels=ids).loss
+        return math.exp(loss.item())
+    
+    def make_prompt(proj, idx):
+        templates = [
+            f"Explain the core concept of {proj} system in one sentence.",
+            f"What is the main challenge in building {proj}?",
+            f"Describe the architecture of {proj} briefly.",
+            f"How does {proj} handle scalability?",
+            f"What metrics matter most for {proj}?",
+        ]
+        return templates[idx % len(templates)]
+    
     results = []
-    base_ppls, lora_ppls = [], []
-
+    print(f"[eval] Running {N} inference samples...", flush=True)
+    
+    # Langfuse v4 API: use start_observation context manager per sample
+    print(f"[eval] Langfuse ready (v4 API)", flush=True) if lf else None
+    
     for i in range(N):
         prompt = make_prompt(PROJECT, i)
         t0 = time.time()
-
-        base_ppl = compute_perplexity(base_model, tokenizer, prompt)
-        lora_ppl = compute_perplexity(lora_model, tokenizer, prompt)
-        delta = lora_ppl - base_ppl
-        latency_ms = (time.time() - t0) * 1000
-
-        base_ppls.append(base_ppl)
-        lora_ppls.append(lora_ppl)
-        results.append({"idx": i, "prompt": prompt, "base_ppl": base_ppl, "lora_ppl": lora_ppl, "delta": delta, "latency_ms": latency_ms})
-
-        # Langfuse trace per sample
-        if langfuse:
-            try:
-                trace_obj = langfuse.trace(name=f"eval-{PROJECT}", input=prompt, metadata={"idx": i, "adapter": ADAPTER_VERSION})
-                trace_obj.generation(name="lora-inference", model=ADAPTER_VERSION,
-                    input=prompt, output=f"ppl={lora_ppl:.3f}",
-                    usage={"input": len(tokenizer.encode(prompt)), "output": 1},
-                    metadata={"base_ppl": base_ppl, "lora_ppl": lora_ppl, "delta": delta})
-            except Exception as ex:
-                pass
-
+    
         # OTEL span per sample
-        if tracer:
+        span_ctx = tracer.start_as_current_span(f"eval-sample-{i}") if tracer else None
+        if span_ctx: span_ctx.__enter__()
+    
+        # Langfuse v4: start_observation as context manager
+        lf_obs = None
+        if lf:
             try:
-                with tracer.start_as_current_span(f"eval-sample-{i}") as span:
-                    span.set_attribute("project", PROJECT)
-                    span.set_attribute("adapter", ADAPTER_VERSION)
-                    span.set_attribute("base_ppl", base_ppl)
-                    span.set_attribute("lora_ppl", lora_ppl)
-                    span.set_attribute("delta", delta)
-            except Exception as ex:
-                pass
-
+                lf_obs = lf.start_observation(
+                    name=f"eval-{PROJECT}-sample-{i}",
+                    as_type="generation",
+                    input=prompt,
+                    metadata={"project": PROJECT, "adapter": ADAPTER_VERSION, "sample": i}
+                )
+            except Exception as e:
+                if i == 0: print(f"[eval] Langfuse obs failed: {e}", flush=True)
+    
+        bp = perplexity(base_model, tokenizer, prompt)
+        lp = perplexity(lora_model, tokenizer, prompt)
+        lat = (time.time() - t0) * 1000
+        delta = lp - bp
+    
+        if lf_obs:
+            try:
+                lf.update_current_generation(
+                    output=f"base_ppl={bp:.2f} lora_ppl={lp:.2f} delta={delta:.4f}",
+                    usage_details={"total": 256},
+                    metadata={"base_ppl": bp, "lora_ppl": lp, "delta": delta, "latency_ms": lat}
+                )
+                lf_obs.end()
+            except: pass
+    
+        if span_ctx:
+            try:
+                trace.get_current_span().set_attributes({"base_ppl": bp, "lora_ppl": lp, "delta": delta, "latency_ms": lat})
+                span_ctx.__exit__(None, None, None)
+            except: pass
+    
+        results.append({"idx": i, "prompt": prompt, "base_ppl": bp, "lora_ppl": lp, "delta": delta, "latency_ms": lat})
         if (i+1) % 10 == 0:
-            print(f"[eval] {i+1}/{N} done, mean_delta={sum(r[delta] for r in results)/len(results):.3f}", flush=True)
-
-    # ── Aggregate metrics ────────────────────────────────────────────────────
-    mean_base = sum(base_ppls) / len(base_ppls)
-    mean_lora = sum(lora_ppls) / len(lora_ppls)
-    mean_delta = mean_lora - mean_base
-    print(f"[eval] DONE: base_ppl={mean_base:.3f} lora_ppl={mean_lora:.3f} delta={mean_delta:.3f}", flush=True)
-
-    # ── Save to GCS ──────────────────────────────────────────────────────────
-    out_path = f"/tmp/{PROJECT}-eval-v4.json"
-    with open(out_path, "w") as f:
+            print(f"[eval] {i+1}/{N} done", flush=True)
+    
+    if lf:
+        try: lf.flush()
+        except: pass
+    if tracer:
+        try: provider.force_flush()
+        except: pass
+    
+    mean_base = sum(r["base_ppl"] for r in results) / len(results)
+    mean_lora = sum(r["lora_ppl"] for r in results) / len(results)
+    mean_delta = sum(r["delta"] for r in results) / len(results)
+    print(f"[eval] COMPLETE project={PROJECT} mean_delta={mean_delta:.4f}", flush=True)
+    
+    out = f"/tmp/eval-results-{PROJECT}.json"
+    with open(out, "w") as f:
         json.dump({"project": PROJECT, "adapter": ADAPTER_VERSION, "n": N,
                    "mean_base_ppl": mean_base, "mean_lora_ppl": mean_lora,
                    "mean_delta": mean_delta, "samples": results}, f)
-    subprocess.run(["gsutil", "cp", out_path, f"{GCS_BUCKET}/{PROJECT}/eval-results-v4.json"])
-    print(f"[eval] Saved to {GCS_BUCKET}/{PROJECT}/eval-results-v4.json", flush=True)
-
-    # ── MLflow ───────────────────────────────────────────────────────────────
+    
+    subprocess.run(["gsutil", "cp", out, f"{GCS_BUCKET}/{PROJECT}/eval-results-v4.json"])
+    print(f"[eval] Saved to GCS", flush=True)
+    
+    os.environ["GIT_PYTHON_REFRESH"] = "quiet"
     try:
         import mlflow
         mlflow.set_tracking_uri(MLFLOW_URI)
         mlflow.set_experiment(PROJECT)
-        with mlflow.start_run(run_name=f"{ADAPTER_VERSION}-50eval"):
+        with mlflow.start_run(run_name=f"{ADAPTER_VERSION}-{N}eval-traced"):
             mlflow.log_param("adapter", ADAPTER_VERSION)
             mlflow.log_param("n_samples", N)
-            mlflow.log_param("base_model", BASE_MODEL)
             mlflow.log_metric("mean_base_ppl", mean_base)
             mlflow.log_metric("mean_lora_ppl", mean_lora)
             mlflow.log_metric("mean_delta", mean_delta)
             for i, r in enumerate(results):
                 mlflow.log_metric("delta", r["delta"], step=i)
                 mlflow.log_metric("latency_ms", r["latency_ms"], step=i)
-            mlflow.log_artifact(out_path)
+            mlflow.log_artifact(out)
         print("[eval] MLflow logged", flush=True)
     except Exception as e:
         print(f"[eval] MLflow error: {e}", flush=True)
-
-    # ── Prometheus Pushgateway ───────────────────────────────────────────────
+    
     try:
         import urllib.request
         metrics = (
-            f"# HELP eval_delta Mean perplexity delta (lora - base)\n"
-            f"# TYPE eval_delta gauge\n"
             f"eval_delta{{project=\"{PROJECT}\",adapter=\"{ADAPTER_VERSION}\"}} {mean_delta:.6f}\n"
-            f"# HELP eval_base_ppl Mean base perplexity\n"
-            f"# TYPE eval_base_ppl gauge\n"
             f"eval_base_ppl{{project=\"{PROJECT}\"}} {mean_base:.6f}\n"
-            f"# HELP eval_lora_ppl Mean LoRA perplexity\n"
-            f"# TYPE eval_lora_ppl gauge\n"
             f"eval_lora_ppl{{project=\"{PROJECT}\",adapter=\"{ADAPTER_VERSION}\"}} {mean_lora:.6f}\n"
-            f"# HELP eval_n_samples Number of eval samples\n"
-            f"# TYPE eval_n_samples gauge\n"
             f"eval_n_samples{{project=\"{PROJECT}\"}} {N}\n"
         )
         req = urllib.request.Request(
             f"{PUSHGATEWAY}/metrics/job/lora-eval/instance/{PROJECT}",
-            data=metrics.encode(), method="POST",
-            headers={"Content-Type": "text/plain"}
-        )
+            data=metrics.encode(), method="POST", headers={"Content-Type": "text/plain"})
         urllib.request.urlopen(req, timeout=10)
         print("[eval] Prometheus pushed", flush=True)
     except Exception as e:
-        print(f"[eval] Prometheus push error: {e}", flush=True)
-
-    if langfuse:
-        try:
-            langfuse.flush()
-            print("[eval] Langfuse flushed", flush=True)
-        except:
-            pass
-
-    print(f"[eval] COMPLETE project={PROJECT} mean_delta={mean_delta:.4f}", flush=True)
+        print(f"[eval] Prometheus error: {e}", flush=True)
+    
