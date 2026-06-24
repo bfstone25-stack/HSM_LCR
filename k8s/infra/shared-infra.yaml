@@ -462,7 +462,7 @@ spec:
     spec:
       containers:
       - name: jenkins
-        image: jenkins/jenkins:lts-jdk21
+        image: us-central1-docker.pkg.dev/advance-verve-475614-q4/gpu-ml/jenkins:20260624
         ports:
         - {containerPort: 8080, name: http}
         - {containerPort: 50000, name: agent}
