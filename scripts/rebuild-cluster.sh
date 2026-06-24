@@ -27,8 +27,6 @@ if ! gcloud container clusters describe ${GKE_CLUSTER} --zone=${GKE_ZONE} --quie
         --zone=${GKE_ZONE} \
         --num-nodes=2 \
         --machine-type=e2-standard-2 \
-        --node-pool-name=system-spot-pool \
-        --spot \
         --enable-autoscaling --min-nodes=0 --max-nodes=3 \
         --enable-ip-alias \
         --workload-pool=${GCP_PROJECT}.svc.id.goog \
@@ -37,13 +35,22 @@ if ! gcloud container clusters describe ${GKE_CLUSTER} --zone=${GKE_ZONE} --quie
 else
     echo "[1/8] 集群已存在，扩展节点..."
     gcloud container clusters resize ${GKE_CLUSTER} \
-        --node-pool=system-spot-pool --num-nodes=2 \
+        --node-pool=default-pool --num-nodes=2 \
         --zone=${GKE_ZONE} --quiet
 fi
 
 # ── 2. 获取credentials ─────────────────────────────────────────────────────────
 echo "[2/8] 配置kubectl..."
 gcloud container clusters get-credentials ${GKE_CLUSTER} --zone=${GKE_ZONE} --project=${GCP_PROJECT}
+
+# ── 2b. 授权compute SA访问GCS bucket (必须，否则eval pod 403) ─────────────────
+echo "[2b] 授权compute SA访问GCS..."
+PROJECT_NUMBER=$(gcloud projects describe ${GCP_PROJECT} --format="value(projectNumber)")
+SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+gcloud storage buckets add-iam-policy-binding gs://blaze-ml-models \
+    --member="serviceAccount:${SA}" \
+    --role=roles/storage.objectAdmin --quiet 2>/dev/null || true
+echo "  ✓ ${SA} -> storage.objectAdmin on gs://blaze-ml-models"
 
 # ── 3. 创建Namespaces ─────────────────────────────────────────────────────────
 echo "[3/8] 创建Namespaces..."
