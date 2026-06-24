@@ -69,6 +69,7 @@ metadata:
   namespace: ml
 spec:
   accessModes: [ReadWriteOnce]
+  storageClassName: standard
   resources:
     requests:
       storage: 20Gi
