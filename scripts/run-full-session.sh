@@ -76,6 +76,11 @@ KEOF
 log "  ✓ hf-cache-pvc ready"
 
 # ── Step 5: 顺序运行eval jobs (1 GPU, 每个~5分钟) ─────────────────────────────
+# 关键: 先scale掉所有ML inference服务，释放GPU和带宽，否则eval pod会卡住
+log "Step 5/7: scale ML deployments to 0 (释放GPU + 带宽)"
+kubectl scale deployment --all -n ml --replicas=0 2>/dev/null || true
+kubectl wait pods --all -n ml --for=delete --timeout=120s 2>/dev/null || true
+log "  ✓ ML deployments cleared"
 log "Step 5/7: 开始顺序eval (5个项目 × 50样本)"
 
 EVAL_IMAGE="${REGISTRY}/trainer:${IMAGE_TAG}"
