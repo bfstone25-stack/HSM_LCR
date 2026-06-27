@@ -435,6 +435,140 @@ def generate() -> list[dict]:
             f"**Grafana panel**: Time series with `{metric}{{project='hsm-lcr'}}` — visible at localhost:3000"
         )})
 
+    # ── Paper §3.1 Task Families (synthetic, aligned with HSM-LCR paper) ────────
+
+    # Task 1: Multi-hop Reasoning (3–8 hop chains, chapter → paragraph → sentence)
+    ENTITIES = [
+        ("Hierarchical Sparse Attention", "HSA", "attention mechanism", "reduces quadratic complexity"),
+        ("Multi-Level Memory Fusion", "MMF", "memory module", "blends WM and LTM via learned gate"),
+        ("Working Memory", "WM", "short-term buffer", "holds recent high-salience tokens"),
+        ("Long-Term Memory", "LTM", "persistent KV store", "stores semantic summaries indexed by ANN"),
+        ("Focus–Refine–Integrate", "FRI", "reasoning controller", "builds reliable chain from coarse to fine"),
+        ("Cross-layer Residual", "CLR", "signal propagation", "lifts salient lower-level evidence upward"),
+        ("Hierarchy Mask", "HM", "structural constraint", "enforces locality within document structure"),
+        ("Fusion Gate", "FG", "adaptive mixer", "αt = σ(Wq Qt) deciding WM vs LTM weight"),
+        ("Logic Chain Completeness", "LCC", "evaluation metric", "fraction of required hops present"),
+        ("Long-range Information Retention", "LIR", "evaluation metric", "evidence attended across >64k context"),
+    ]
+    HOP_TEMPLATES = [
+        ("What is {name}?", "{name} ({abbr}) is a {role} that {effect}."),
+        ("What does {abbr} stand for?", "{abbr} stands for {name}, which {effect}."),
+        ("How does {name} relate to long-context modeling?", "{name} is a {role}. It {effect}. Therefore it directly addresses long-context modeling by preserving hierarchical semantic structure."),
+        ("Why is {name} needed in HSM-LCR?", "Without {name}, the model cannot {effect}. Therefore {name} is a critical component of the HSM-LCR framework."),
+    ]
+    for e_name, abbr, role, effect in ENTITIES:
+        for hop_q, hop_a in HOP_TEMPLATES:
+            q = hop_q.format(name=e_name, abbr=abbr)
+            a = hop_a.format(name=e_name, abbr=abbr, role=role, effect=effect)
+            rows.append({"text": f"<|user|>\n{q}\n<|assistant|>\n{a}"})
+
+    # Multi-hop chain examples (3-hop)
+    MULTIHOP_CHAINS = [
+        (
+            "If HSA reduces attention complexity and CLR propagates signals upward, how does HSM-LCR maintain semantic coherence across chapters?",
+            "Step 1: HSA uses hierarchy masks to restrict attention to structurally plausible neighborhoods, reducing complexity. "
+            "Step 2: Cross-layer residuals (CLR) then lift salient sentence-level evidence to paragraph and chapter levels. "
+            "Step 3: The Focus–Refine–Integrate controller uses chapter-level summaries in Focus, then drills to sentences in Refine. "
+            "Therefore, HSM-LCR maintains semantic coherence by combining structural locality (HSA) with vertical signal elevation (CLR) and top-down reasoning (FRI).",
+        ),
+        (
+            "How does the fusion gate αt balance exploration and verification across the HSM-LCR reasoning process?",
+            "Step 1: αt = σ(Wq Qt) is a learned scalar gate per token position. "
+            "Step 2: During the Focus stage (exploration), αt ≈ 0.3, favoring LTM which holds broad semantic summaries. "
+            "Step 3: During Refine/Integrate (verification), αt ≈ 0.7, favoring WM which holds recent precise tokens. "
+            "Step 4: This shift is emergent — the gate learns phase-dependent behavior from training. "
+            "Therefore, the fusion gate dynamically adapts memory emphasis to the current reasoning phase.",
+        ),
+        (
+            "Trace the path of evidence from a supporting sentence in chapter 5 to the final answer in HSM-LCR.",
+            "Step 1 (sentence level): HSA level-1 attends to sentence and its neighbors within the same paragraph. "
+            "Step 2 (paragraph level): CLR residual W^{2,1}·H^1 propagates sentence evidence up to paragraph representation H^2. "
+            "Step 3 (chapter level): CLR again propagates H^2 → H^3, reaching chapter-level global summary. "
+            "Step 4 (Focus): FRI controller uses H^3 to select chapter 5 as candidate region. "
+            "Step 5 (Refine): Milvus sentence retrieval fetches the exact supporting sentence. "
+            "Step 6 (Integrate): LLM conditions on retrieved evidence to produce final answer ŷ.",
+        ),
+    ]
+    for q, a in MULTIHOP_CHAINS:
+        rows.append({"text": f"<|user|>\n{q}\n<|assistant|>\n{a}"})
+
+    # Task 2: Long-document Summarization (hierarchically structured, ~10^5 tokens)
+    SUMMARY_TEMPLATES = [
+        (
+            "Summarize the HSM-LCR framework at the chapter level.",
+            "**Chapter 1 – Introduction**: Long-context models face quadratic complexity and lack hierarchical semantics. "
+            "Longformer/BigBird address computation but not structure. HSM-LCR proposes HSA + MMF.\n\n"
+            "**Chapter 2 – Architecture**: (i) HSA: L=3 level hierarchy with structure-aware sparse attention and cross-layer residuals λ·W^{l,l-1}·H^{l-1}. "
+            "(ii) MMF: WM (4096 tokens) + LTM (TopK=2048, PQ-indexed) fused via gate αt. "
+            "(iii) FRI controller: Focus→Refine→Integrate with ramping threshold τt.\n\n"
+            "**Chapter 3 – Experiments**: Multi-hop, Summarization, Cross-Doc QA tasks. "
+            "HSM-LCR achieves LIR=0.91, LCC=0.82, HCS=0.87 at 1.25× Longformer cost.",
+        ),
+        (
+            "Provide a paragraph-level summary of Section 2.1 (Hierarchical Sparse Attention).",
+            "**Para 1 – Notation**: Input organized into L levels (sentence/paragraph/chapter). "
+            "Each level l has representations H^l = [h^l_1, ..., h^l_n], h^l_i ∈ ℝ^d.\n\n"
+            "**Para 2 – Sparse Attention**: A^l = Softmax((Q^l K^l^T)/√d + M^l) V^l. "
+            "Mask M^l_ij = 0 if j is within same/neighboring section as i, else -∞.\n\n"
+            "**Para 3 – Cross-layer Residual**: H^l = A^l + λ·W^{l,l-1}·H^{l-1} for l≥2. "
+            "Propagates salient lower-level evidence upward with coupling strength λ∈[0,1].",
+        ),
+        (
+            "Generate a structured summary of the HSM-LCR experimental results with supporting snippets.",
+            "**Theme 1 – LIR superiority**: HSM-LCR achieves LIR=0.91±0.01 vs H-MEM=0.80±0.01 (+0.11). "
+            "Supporting: 'HSM-LCR retains long-distance evidence best, surpassing the 0.80 reference line.'\n\n"
+            "**Theme 2 – Logic completeness**: LCC=0.82 vs Longformer=0.55 (+0.27). "
+            "Supporting: 'Cross-layer residuals are key to LIR/LCC, acting as a signal elevator.'\n\n"
+            "**Theme 3 – Hierarchy alignment**: HCS=0.87 vs BigBird=0.62 (+0.25). "
+            "Supporting: 'Removing HSA lowers HCS most, confirming structure-aware locality matters.'",
+        ),
+    ]
+    for q, a in SUMMARY_TEMPLATES:
+        rows.append({"text": f"<|user|>\n{q}\n<|assistant|>\n{a}"})
+
+    # Task 3: Cross-Document QA (fusing evidence from 2-6 documents)
+    CROSS_DOC_QA = [
+        (
+            "Document A says HSA uses hierarchy masks for locality. Document B says cross-layer residuals propagate signals upward. "
+            "How do these two mechanisms work together in HSM-LCR?",
+            "These mechanisms are complementary at different granularities. "
+            "First, HSA's hierarchy mask (Document A) restricts attention to structurally plausible neighbors within each level — "
+            "a sentence can only attend to sentences in the same or adjacent paragraphs. "
+            "This enforces intra-level locality. "
+            "Second, cross-layer residuals (Document B) connect levels: H^l = A^l + λ·W^{l,l-1}·H^{l-1}. "
+            "This allows evidence found at the sentence level to propagate to paragraph and chapter representations. "
+            "Together: HSA prevents spurious long-range hops within a level; residuals act as a vertical elevator across levels. "
+            "The result is both faithful locality and global coherence.",
+        ),
+        (
+            "Paper 1 reports HSM-LCR LIR=0.91 on multi-hop tasks. Paper 2 reports Longformer LIR drops from 0.68 to 0.62 "
+            "beyond 256k context. What does this imply for production deployment at 1M token contexts?",
+            "Integrating evidence from both papers: "
+            "At 1M tokens, Longformer degrades to LIR≈0.62 (Paper 2), meaning it retains only 62% of relevant evidence. "
+            "HSM-LCR's LIR remains at 0.91 (Paper 1) because HSA's neighbor band ±1 retains cross-boundary attention "
+            "and the FRI controller's ramping threshold limits error accumulation. "
+            "For production at 1M token contexts, HSM-LCR is the appropriate choice: "
+            "it maintains LIR sub-linear degradation (Figure 3) while Longformer degrades quadratically beyond 256k.",
+        ),
+        (
+            "Source A describes WM as 'short-term buffer of recent high-salience tokens (capacity 4096)'. "
+            "Source B says αt ≈ 0.3 during exploration and αt ≈ 0.7 during verification. "
+            "Source C states WM excels at verification while LTM excels at exploration. "
+            "Is there a contradiction? Explain.",
+            "No contradiction — these sources are mutually consistent. "
+            "Source B: when αt = 0.3, the fusion formula Mt = αt·WM + (1-αt)·LTM weights LTM at 0.7, "
+            "meaning LTM dominates during exploration. "
+            "Source C directly confirms: 'LTM excels at exploration.' "
+            "Conversely, when αt = 0.7, WM dominates, and Source C confirms 'WM excels at verification.' "
+            "Source A's capacity constraint (4096 tokens) explains why WM is better for verification: "
+            "it holds precise recent evidence, ideal for confirming specific facts. "
+            "LTM's larger TopK=2048 summary store covers broader semantic terrain for exploration. "
+            "All three sources are consistent with the Focus→Refine→Integrate reasoning flow.",
+        ),
+    ]
+    for q, a in CROSS_DOC_QA:
+        rows.append({"text": f"<|user|>\n{q}\n<|assistant|>\n{a}"})
+
     # Pad or trim to exactly 3000
     rng.shuffle(rows)
     while len(rows) < 3000:

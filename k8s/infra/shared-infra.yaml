@@ -403,7 +403,7 @@ spec:
   - {name: bolt, port: 7687}
 ---
 # ── Airflow ────────────────────────────────────────────────────────────────────
-# Note: postgres airflow database must exist before deploying.
+# Note: postgres 'airflow' database must exist before deploying.
 # Run: kubectl exec -n infra <postgres-pod> -- psql -U admin -d mlflow -c "CREATE DATABASE airflow;"
 apiVersion: apps/v1
 kind: Deployment
@@ -577,6 +577,7 @@ spec:
         - {name: TELEMETRY_ENABLED, value: "false"}
         - {name: REDIS_HOST, value: "redis.infra.svc.cluster.local"}
         - {name: REDIS_PORT, value: "6379"}
+        # Auto-init org/project/keys on first start (no manual UI setup needed)
         - {name: LANGFUSE_INIT_ORG_ID, value: "blaze-org"}
         - {name: LANGFUSE_INIT_ORG_NAME, value: "Blaze"}
         - {name: LANGFUSE_INIT_PROJECT_ID, value: "blaze-project"}

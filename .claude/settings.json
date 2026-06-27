@@ -1,6 +1,7 @@
 {
   "permissions": {
     "allow": [
+      "Bash(*)",
       "Bash(pip install *)",
       "Bash(pip3 install *)",
       "Bash(python3 -m venv .venv)",
@@ -24,10 +25,19 @@
       "Bash(pkill -f \"docker-desktop\")",
       "Bash(kill -9 99620 9538 445 10011)",
       "Bash(rm -f \"/usr/local/var/homebrew/locks/3f5b4d8cb21c309cac4fa4176052aad44b3836ff48081d4044c77e419fbd8eb0--Docker.dmg.incomplete.download.lock\")",
-      "Bash(echo \"brew PID: $!\")"
+      "Bash(echo \"brew PID: $!\")",
+      "Read(//Users/blazefrankstone/Projects/RecurLM/**)",
+      "Skill(update-config)",
+      "Skill(update-config:*)",
+      "Bash(ssh pop-os 'export PATH=$PATH:$HOME/google-cloud-sdk/bin *)"
     ],
+    "defaultMode": "auto",
     "additionalDirectories": [
-      "/Users/blazefrankstone/Library/Caches/Homebrew/downloads"
+      "/Users/blazefrankstone/Library/Caches/Homebrew/downloads",
+      "/Users/blazefrankstone/Projects/RLS",
+      "/Users/blazefrankstone/Projects/RecurLM",
+      "/tmp",
+      "/private/tmp"
     ]
   }
 }

@@ -1200,6 +1200,26 @@ def train(project: str, epochs: int = 3, lr: float = 2e-4):
             print(f"[{project}] MLflow run_id: {run_id}")
             print(f"[{project}] GCS adapter: {gcs_path}")
 
+            # Register adapter in MLflow Model Registry
+            model_name = f"{project}-lora"
+            try:
+                client = mlflow.tracking.MlflowClient()
+                try:
+                    client.create_registered_model(
+                        model_name,
+                        description=f"LoRA adapter for {project} — TinyLlama-1.1B, HSM-LCR framework",
+                    )
+                except Exception:
+                    pass  # already exists
+                mv = mlflow.register_model(f"runs:/{run_id}/adapter_config.json", model_name)
+                ver = mv.version
+                client.set_model_version_tag(model_name, ver, "gcs_path", gcs_path)
+                client.set_model_version_tag(model_name, ver, "project", project)
+                client.transition_model_version_stage(model_name, ver, "Staging")
+                print(f"[{project}] Registered: {model_name} v{ver} → Staging")
+            except Exception as reg_err:
+                print(f"[{project}] Model registration skipped: {reg_err}")
+
     return run_id
 
 

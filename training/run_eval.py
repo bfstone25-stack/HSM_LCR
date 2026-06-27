@@ -351,7 +351,13 @@ def _generate(model, tokenizer, prompt: str, max_new_tokens: int = 200) -> tuple
 
 
 def _score_response(prompt: str, response: str) -> dict:
-    """Simple scoring: length adequacy, domain keyword coverage, non-empty."""
+    """Score response on both a simple composite metric and the three HSM-LCR paper metrics.
+
+    Paper metrics (§3.2):
+      LIR  — Long-range Information Retention: coverage of key evidence terms from prompt
+      LCC  — Logic Chain Completeness: fraction of reasoning connectives present
+      HCS  — Hierarchical Consistency Score: presence of hierarchical structure markers
+    """
     score = 0.0
     reasons = []
 
@@ -361,22 +367,61 @@ def _score_response(prompt: str, response: str) -> dict:
     else:
         reasons.append("too_short")
 
-    # Adequate length (not just a fragment)
-    if len(response.split()) >= 20:
+    # Adequate length
+    words = response.split()
+    if len(words) >= 20:
         score += 0.3
     else:
         reasons.append("sparse")
 
-    # Domain-relevant (contains technical terms from prompt)
+    # Domain-relevant keyword overlap
     prompt_words = set(w.lower() for w in prompt.split() if len(w) > 4)
-    response_words = set(w.lower() for w in response.split())
+    response_lower = response.lower()
+    response_words = set(response_lower.split())
     overlap = len(prompt_words & response_words)
     relevance = min(overlap / max(len(prompt_words), 1), 1.0)
     score += relevance * 0.4
     if relevance < 0.2:
         reasons.append("low_relevance")
 
-    return {"score": round(score, 3), "reasons": reasons}
+    # ── LIR: Long-range Information Retention ────────────────────────────────
+    # Fraction of key prompt terms (>5 chars) retained anywhere in response
+    key_terms = [w.lower() for w in prompt.split() if len(w) > 5]
+    if key_terms:
+        retained = sum(1 for t in key_terms if t in response_lower)
+        lir = retained / len(key_terms)
+    else:
+        lir = float(len(response) > 10)
+
+    # ── LCC: Logic Chain Completeness ────────────────────────────────────────
+    # Presence of logical/causal connectives (reasoning chain markers)
+    chain_markers = [
+        "because", "therefore", "thus", "since", "first", "second", "third",
+        "finally", "hence", "as a result", "which means", "leads to",
+        "due to", "consequently", "furthermore", "in addition", "however",
+        "on the other hand", "in conclusion", "step", "→", "->",
+    ]
+    marker_hits = sum(1 for m in chain_markers if m in response_lower)
+    lcc = min(marker_hits / 5.0, 1.0)  # 5 markers = full chain
+
+    # ── HCS: Hierarchical Consistency Score ──────────────────────────────────
+    # Presence of hierarchical structure terms (level markers)
+    hierarchy_markers = [
+        "document", "chapter", "paragraph", "sentence", "section",
+        "level", "hierarchy", "parent", "child", "nested", "sub",
+        "high-level", "low-level", "overview", "detail", "granular",
+        "top-level", "leaf", "root", "layer",
+    ]
+    hier_hits = sum(1 for m in hierarchy_markers if m in response_lower)
+    hcs = min(hier_hits / 4.0, 1.0)  # 4 markers = consistent hierarchy
+
+    return {
+        "score": round(score, 3),
+        "lir": round(lir, 3),
+        "lcc": round(lcc, 3),
+        "hcs": round(hcs, 3),
+        "reasons": reasons,
+    }
 
 
 def _push_to_prometheus(job: str, metrics: dict):
@@ -462,39 +507,69 @@ def evaluate(project: str):
     del lora_model
 
     # Aggregate
-    base_scores = [r["score"] for r in results["base"]]
-    lora_scores = [r["score"] for r in results["lora"]]
-    base_latency = [r["latency_ms"] for r in results["base"]]
-    lora_latency = [r["latency_ms"] for r in results["lora"]]
-    base_len = [r["response_len"] for r in results["base"]]
-    lora_len = [r["response_len"] for r in results["lora"]]
+    def _mean(lst): return sum(lst) / len(lst) if lst else 0.0
+
+    base_scores   = [r["score"] for r in results["base"]]
+    lora_scores   = [r["score"] for r in results["lora"]]
+    base_lir      = [r.get("lir", 0.0) for r in results["base"]]
+    lora_lir      = [r.get("lir", 0.0) for r in results["lora"]]
+    base_lcc      = [r.get("lcc", 0.0) for r in results["base"]]
+    lora_lcc      = [r.get("lcc", 0.0) for r in results["lora"]]
+    base_hcs      = [r.get("hcs", 0.0) for r in results["base"]]
+    lora_hcs      = [r.get("hcs", 0.0) for r in results["lora"]]
+    base_latency  = [r["latency_ms"] for r in results["base"]]
+    lora_latency  = [r["latency_ms"] for r in results["lora"]]
+    base_len      = [r["response_len"] for r in results["base"]]
+    lora_len      = [r["response_len"] for r in results["lora"]]
 
     summary = {
-        "base_score_mean": sum(base_scores) / len(base_scores),
-        "lora_score_mean": sum(lora_scores) / len(lora_scores),
-        "score_improvement": sum(lora_scores) / len(lora_scores) - sum(base_scores) / len(base_scores),
-        "base_latency_ms_mean": sum(base_latency) / len(base_latency),
-        "lora_latency_ms_mean": sum(lora_latency) / len(lora_latency),
-        "base_response_len_mean": sum(base_len) / len(base_len),
-        "lora_response_len_mean": sum(lora_len) / len(lora_len),
+        # composite
+        "base_score_mean":          _mean(base_scores),
+        "lora_score_mean":          _mean(lora_scores),
+        "score_improvement":        _mean(lora_scores) - _mean(base_scores),
+        # LIR — Long-range Information Retention (paper §3.2)
+        "base_lir":                 _mean(base_lir),
+        "lora_lir":                 _mean(lora_lir),
+        "lir_improvement":          _mean(lora_lir) - _mean(base_lir),
+        # LCC — Logic Chain Completeness
+        "base_lcc":                 _mean(base_lcc),
+        "lora_lcc":                 _mean(lora_lcc),
+        "lcc_improvement":          _mean(lora_lcc) - _mean(base_lcc),
+        # HCS — Hierarchical Consistency Score
+        "base_hcs":                 _mean(base_hcs),
+        "lora_hcs":                 _mean(lora_hcs),
+        "hcs_improvement":          _mean(lora_hcs) - _mean(base_hcs),
+        # latency / length
+        "base_latency_ms_mean":     _mean(base_latency),
+        "lora_latency_ms_mean":     _mean(lora_latency),
+        "base_response_len_mean":   _mean(base_len),
+        "lora_response_len_mean":   _mean(lora_len),
         "n_experiments": len(prompts),
     }
 
     print(f"\n[{project}] === RESULTS ===")
-    print(f"  Base score:  {summary['base_score_mean']:.3f}")
-    print(f"  LoRA score:  {summary['lora_score_mean']:.3f}")
-    print(f"  Improvement: {summary['score_improvement']:+.3f}")
-    print(f"  Base latency: {summary['base_latency_ms_mean']:.0f}ms")
-    print(f"  LoRA latency: {summary['lora_latency_ms_mean']:.0f}ms")
+    print(f"  Score:  base={summary['base_score_mean']:.3f}  lora={summary['lora_score_mean']:.3f}  Δ={summary['score_improvement']:+.3f}")
+    print(f"  LIR:    base={summary['base_lir']:.3f}  lora={summary['lora_lir']:.3f}  Δ={summary['lir_improvement']:+.3f}")
+    print(f"  LCC:    base={summary['base_lcc']:.3f}  lora={summary['lora_lcc']:.3f}  Δ={summary['lcc_improvement']:+.3f}")
+    print(f"  HCS:    base={summary['base_hcs']:.3f}  lora={summary['lora_hcs']:.3f}  Δ={summary['hcs_improvement']:+.3f}")
+    print(f"  Latency: base={summary['base_latency_ms_mean']:.0f}ms  lora={summary['lora_latency_ms_mean']:.0f}ms")
 
     # MLflow logging
     adapter_version = os.getenv("ADAPTER_VERSION", "lora-adapter-v2")
     with mlflow.start_run(run_name=f"{project}-eval-{len(prompts)}exp-{adapter_version}"):
         mlflow.log_params({"project": project, "n_experiments": N_EXPERIMENTS, "base_model": BASE_MODEL})
-        mlflow.log_metrics(summary)
+        # Filter out non-numeric values (e.g. "reasons" list) before logging
+        numeric_summary = {k: v for k, v in summary.items() if isinstance(v, (int, float))}
+        mlflow.log_metrics(numeric_summary)
         for i, (b, l) in enumerate(zip(results["base"], results["lora"])):
             mlflow.log_metric("base_score", b["score"], step=i)
             mlflow.log_metric("lora_score", l["score"], step=i)
+            mlflow.log_metric("base_lir", b.get("lir", 0.0), step=i)
+            mlflow.log_metric("lora_lir", l.get("lir", 0.0), step=i)
+            mlflow.log_metric("base_lcc", b.get("lcc", 0.0), step=i)
+            mlflow.log_metric("lora_lcc", l.get("lcc", 0.0), step=i)
+            mlflow.log_metric("base_hcs", b.get("hcs", 0.0), step=i)
+            mlflow.log_metric("lora_hcs", l.get("hcs", 0.0), step=i)
             mlflow.log_metric("base_latency_ms", b["latency_ms"], step=i)
             mlflow.log_metric("lora_latency_ms", l["latency_ms"], step=i)
 
