@@ -1197,6 +1197,26 @@ def train(project: str, epochs: int = 3, lr: float = 2e-4):
                 mlflow.log_metric("final_eval_loss", min(final_eval.values()))
 
             run_id = run.info.run_id
+
+            # Register adapter as versioned model in MLflow Model Registry
+            model_name = f"{project}-lora"
+            try:
+                mlflow.register_model(
+                    model_uri=f"runs:/{run_id}/adapter_config",
+                    name=model_name,
+                )
+                client = mlflow.tracking.MlflowClient()
+                versions = client.search_model_versions(f'name="{model_name}"')
+                latest = max(int(v.version) for v in versions)
+                client.set_model_version_tag(model_name, latest, "gcs_path", gcs_path)
+                client.set_model_version_tag(model_name, latest, "project", project)
+                client.transition_model_version_stage(
+                    name=model_name, version=latest, stage="Staging"
+                )
+                print(f"[{project}] Registered: {model_name} v{latest} -> Staging")
+            except Exception as reg_err:
+                print(f"[{project}] Model registration skipped: {reg_err}")
+
             print(f"[{project}] MLflow run_id: {run_id}")
             print(f"[{project}] GCS adapter: {gcs_path}")
 

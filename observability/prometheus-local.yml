@@ -1,17 +1,27 @@
-# Prometheus配置 — Mac本地docker-compose使用
-# 无scrape targets (cluster已关闭) — 仅用于查看从cluster导入的历史数据
 global:
-  scrape_interval: 60s
-  evaluation_interval: 60s
+  scrape_interval: 15s
+  evaluation_interval: 15s
 
-# 本地运行时没有远程ML服务，所以这里不配置scrape_configs
-# 历史数据通过Prometheus TSDB snapshot导入 (scripts/start-local-dashboards.sh)
 scrape_configs:
   - job_name: prometheus_self
     static_configs:
       - targets: ["localhost:9090"]
 
+  - job_name: mlflow
+    static_configs:
+      - targets: ["mlops-mlflow:5000"]
+    metrics_path: /metrics
+
+  - job_name: airflow
+    static_configs:
+      - targets: ["mlops-airflow:8080"]
+    metrics_path: /metrics
+
+  - job_name: node_exporter
+    static_configs:
+      - targets: ["host.docker.internal:9100"]
+
   - job_name: pushgateway
-    honor_labels: true
     static_configs:
       - targets: ["mlops-pushgateway:9091"]
+    honor_labels: true
