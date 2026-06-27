@@ -1,0 +1,15 @@
+apiVersion: ray.io/v1alpha1
+kind: RayJob
+metadata:
+  name: hsm-lcr-serve
+spec:
+  entrypoint: >
+    python -c "import ray;
+    from ray import serve;
+    from serving.api import HSMService;
+    ray.init(address='auto');
+    serve.start(detached=True);
+    HSMService.deploy();
+    print('Ray Serve deployed')"
+  clusterSelector:
+    ray.io/cluster: hsm-lcr

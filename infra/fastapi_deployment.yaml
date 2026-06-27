@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hsm-lcr-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hsm-lcr-api
+  template:
+    metadata:
+      labels:
+        app: hsm-lcr-api
+    spec:
+      containers:
+        - name: api
+          image: hsm-lcr:latest   # your image name
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RAY_ADDRESS
+              value: hsm-lcr-ray-head:6379
+          ports:
+            - containerPort: 8001

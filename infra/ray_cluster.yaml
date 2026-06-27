@@ -1,0 +1,38 @@
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: hsm-lcr
+  labels:
+    ray.io/cluster: hsm-lcr
+
+spec:
+  rayVersion: "2.9.0"   # adjust later if needed
+
+  headGroupSpec:
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+    template:
+      spec:
+        containers:
+          - name: ray-head
+            image: rayproject/ray:2.9.0
+            resources:
+              requests:
+                cpu: "2"
+              limits:
+                cpu: "2"
+
+  workerGroupSpecs:
+    - groupName: worker-group-1
+      replicas: 2
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+            - name: ray-worker
+              image: rayproject/ray:2.9.0
+              resources:
+                requests:
+                  cpu: "2"
+                limits:
+                  cpu: "2"
