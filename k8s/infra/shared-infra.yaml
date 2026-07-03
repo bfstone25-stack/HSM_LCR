@@ -421,7 +421,7 @@ spec:
       initContainers:
       - name: db-init
         image: apache/airflow:2.9.1
-        command: ["sh", "-c", "pip install apache-airflow-providers-cncf-kubernetes -q && cp /dag-source/*.py /opt/airflow/dags/ && airflow db migrate && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true"]
+        command: ["sh", "-c", "pip install apache-airflow-providers-cncf-kubernetes -q && cp /dag-source/*.py /opt/airflow/dags/ && cp /project-dags/*.py /opt/airflow/dags/ 2>/dev/null || true && airflow db migrate && airflow users create --username admin --password admin123 --firstname Admin --lastname Admin --role Admin --email admin@example.com 2>/dev/null || true"]
         env:
         - {name: AIRFLOW__CORE__EXECUTOR, value: LocalExecutor}
         - {name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, value: "postgresql+psycopg2://admin:password@postgres.infra.svc.cluster.local:5432/airflow"}
@@ -429,8 +429,9 @@ spec:
         - {name: AIRFLOW__WEBSERVER__SECRET_KEY, value: "blaze-airflow-secret-2026"}
         - {name: AIRFLOW__CORE__DAGS_FOLDER, value: /opt/airflow/dags}
         volumeMounts:
-        - {name: dag-source, mountPath: /dag-source}
-        - {name: dags-rw,    mountPath: /opt/airflow/dags}
+        - {name: dag-source,   mountPath: /dag-source}
+        - {name: project-dags, mountPath: /project-dags}
+        - {name: dags-rw,      mountPath: /opt/airflow/dags}
       containers:
       - name: airflow
         image: apache/airflow:2.9.1
@@ -450,6 +451,8 @@ spec:
       volumes:
       - name: dag-source
         configMap: {name: airflow-training-dag}
+      - name: project-dags
+        configMap: {name: airflow-project-dags}
       - name: dags-rw
         emptyDir: {}
 ---

@@ -1,0 +1,94 @@
+# B1: pull the 4 non-PMC projects' real datasets from HuggingFace,
+# convert to parquet, persist to gs://blaze-ml-models/datasets/<name>/.
+# Runs on a CPU node (no GPU request). Fast (~a few GB total).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hf-datasets-script
+  namespace: ml
+data:
+  pull_hf.py: |
+    import io, os, sys, traceback
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from datasets import load_dataset
+    from google.cloud import storage
+
+    BUCKET = "blaze-ml-models"
+    PREFIX = "datasets"
+    client = storage.Client()
+    bucket = client.bucket(BUCKET)
+
+    # (gcs_name, hf_id, config, split)  — real per-paper datasets
+    TARGETS = [
+        # RLS
+        ("medqa",        "GBaker/MedQA-USMLE-4-options", None,        "train"),
+        ("pubmedqa",     "qiaojin/PubMedQA",             "pqa_labeled","train"),
+        # BV-ToT
+        ("scienceqa",    "derek-thomas/ScienceQA",       None,        "train"),
+        # Social-MoE
+        ("go_emotions",  "google-research-datasets/go_emotions", "simplified", "train"),
+        ("hate_speech",  "ucberkeley-dlab/measuring-hate-speech", "default", "train"),
+        # RecurLM
+        ("gsm8k",        "openai/gsm8k",                 "main",      "train"),
+        ("math",         "lighteval/MATH",               "all",       "train"),
+        ("mmlu",         "cais/mmlu",                    "all",       "auxiliary_train"),
+    ]
+
+    def upload(local, gcs_path):
+        bucket.blob(gcs_path).upload_from_filename(local)
+        print(f"  -> gs://{BUCKET}/{gcs_path}", flush=True)
+
+    ok, fail = [], []
+    for name, hf_id, cfg, split in TARGETS:
+        try:
+            print(f"[{name}] load {hf_id} cfg={cfg} split={split}", flush=True)
+            ds = load_dataset(hf_id, cfg, split=split) if cfg else load_dataset(hf_id, split=split)
+            # cast everything to string-friendly parquet via arrow
+            local = f"/tmp/{name}.parquet"
+            ds.to_parquet(local)
+            upload(local, f"{PREFIX}/{name}/{name}.parquet")
+            print(f"[{name}] rows={ds.num_rows}", flush=True)
+            ok.append((name, ds.num_rows))
+        except Exception as e:
+            print(f"[{name}] FAILED: {e}", flush=True)
+            traceback.print_exc()
+            fail.append(name)
+
+    print("=== SUMMARY ===", flush=True)
+    for n, r in ok:
+        print(f"  OK   {n}: {r} rows", flush=True)
+    for n in fail:
+        print(f"  FAIL {n}", flush=True)
+    if fail:
+        sys.exit(1)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pull-hf-datasets
+  namespace: ml
+  labels: {pipeline: data, track: b1}
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      # CPU node only — must NOT land on the T4 (no GPU toleration => default-pool)
+      containers:
+      - name: puller
+        image: us-central1-docker.pkg.dev/advance-verve-475614-q4/gpu-ml/trainer:20260623-1841
+        command: ["sh", "-c"]
+        args: ["pip install -q 'datasets>=2.14' google-cloud-storage pyarrow && python /scripts/pull_hf.py"]
+        env:
+        - {name: HF_HUB_ENABLE_HF_TRANSFER, value: "0"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
+        resources:
+          requests: {cpu: "1", memory: "4Gi"}
+          limits:   {cpu: "2", memory: "8Gi"}
+        volumeMounts:
+        - {name: scripts, mountPath: /scripts}
+      volumes:
+      - name: scripts
+        configMap: {name: hf-datasets-script}

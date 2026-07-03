@@ -1,0 +1,230 @@
+# REAL-DATA mini-slice LoRA training for all 5 projects.
+# Reads each project's real dataset (parquet) from GCS, formats to instruction
+# text, fine-tunes TinyLlama-1.1B + LoRA, saves adapter to GCS, logs to MLflow.
+# No image rebuild: script mounted via ConfigMap; libs already in trainer image.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: realdata-train-script
+  namespace: ml
+data:
+  train_real.py: |
+    import os, io, sys, json, ast, random, tempfile
+    import pyarrow.parquet as pq
+    from google.cloud import storage
+
+    PROJECT = os.environ["PROJECT"]
+    BUCKET  = "blaze-ml-models"
+    SLICE   = int(os.environ.get("SLICE", "800"))
+    MAXSTEP = int(os.environ.get("MAX_STEPS", "120"))
+    BASE    = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+    GO_EMO = ["admiration","amusement","anger","annoyance","approval","caring",
+        "confusion","curiosity","desire","disappointment","disapproval","disgust",
+        "embarrassment","excitement","fear","gratitude","grief","joy","love",
+        "nervousness","optimism","pride","realization","relief","remorse","sadness",
+        "surprise","neutral"]
+
+    # project -> (gcs dataset name, formatter)
+    def fmt_pubmedqa(r):
+        return (f"Question: {r['question']}\nAnswer with reasoning:",
+                f" {r.get('long_answer','')} Final: {r.get('final_decision','')}")
+    def fmt_medqa(r):
+        opts = r.get('options','')
+        return (f"Medical question: {r['question']}\nOptions: {opts}\nAnswer:",
+                f" {r.get('answer_idx','')}. {r.get('answer','')}")
+    def fmt_scienceqa(r):
+        ch = r.get('choices','')
+        try:
+            lst = ast.literal_eval(ch) if isinstance(ch,str) else ch
+            ai = int(r.get('answer',0)); ans = lst[ai] if 0<=ai<len(lst) else ""
+        except Exception:
+            ans = ""
+        sol = (r.get('solution') or '')[:400]
+        return (f"Science question: {r['question']}\nChoices: {ch}\nAnswer:",
+                f" {ans}. {sol}")
+    def fmt_emotions(r):
+        try:
+            labs = ast.literal_eval(r['labels']) if isinstance(r['labels'],str) else r['labels']
+            names = ", ".join(GO_EMO[i] for i in labs if 0<=i<len(GO_EMO))
+        except Exception:
+            names = "neutral"
+        return (f"Classify the emotion(s) in this text:\n{r['text']}\nEmotion:",
+                f" {names}")
+    def fmt_gsm8k(r):
+        return (f"Solve step by step:\n{r['question']}\nSolution:",
+                f" {r['answer']}")
+
+    # Each project uses ALL datasets its paper mandates (text fields only —
+    # TinyLlama is text-only, so multimodal sets contribute their Q/A text).
+    MAP = {
+        "hsm-lcr":   ["pmc_fulltext", "pubmedqa"],
+        "rls":       ["medqa", "pubmedqa"],
+        "bvtot":     ["scienceqa", "vqav2", "gqa", "textcaps", "docvqa",
+                      "chartqa", "ai2d", "mathvista"],
+        "social-moe":["tweet_eval_hate", "tweet_eval_emotion", "civil_comments"],
+        "recurlm":   ["gsm8k", "math", "vqav2"],
+    }
+
+    def generic_text(r):
+        # build one training string from whatever text columns a row has
+        q = r.get("question") or r.get("query") or r.get("problem") or r.get("comment_text")
+        a = (r.get("answer") or r.get("solution") or r.get("long_answer")
+             or r.get("final_decision") or r.get("label") or r.get("caption"))
+        if q and a is not None:
+            return f"{q}\nAnswer: {a}"
+        if r.get("text"):
+            lab = r.get("label");
+            return f"{r['text']}" + (f"\nLabel: {lab}" if lab is not None else "")
+        if r.get("pmc_id") and r.get("text"):
+            return str(r["text"])[:2000]
+        # fallback: join short string fields
+        vals = [str(v)[:200] for v in r.values() if isinstance(v, str) and v]
+        return " ".join(vals[:4]) if vals else ""
+
+    cli = storage.Client()
+    b = cli.bucket(BUCKET)
+    datasets_list = MAP[PROJECT]
+    per_ds = max(50, SLICE // len(datasets_list))
+    texts = []
+    for ds_name in datasets_list:
+        try:
+            if ds_name == "pmc_fulltext":
+                blob = b.blob("datasets/pmc_fulltext/part-00000.parquet")
+                if not blob.exists():
+                    print(f"[{PROJECT}] pmc_fulltext not ready yet, skip", flush=True); continue
+                raw = blob.download_as_bytes()
+            else:
+                raw = b.blob(f"datasets/{ds_name}/{ds_name}.parquet").download_as_bytes()
+            rows = pq.read_table(io.BytesIO(raw)).to_pylist()
+            random.seed(42); random.shuffle(rows)
+            n0 = len(texts)
+            for r in rows[:per_ds]:
+                try:
+                    t = generic_text(r)
+                    if t and len(t) > 10:
+                        texts.append(t)
+                except Exception:
+                    continue
+            print(f"[{PROJECT}] {ds_name}: +{len(texts)-n0} examples", flush=True)
+        except Exception as e:
+            print(f"[{PROJECT}] {ds_name} skipped: {e}", flush=True)
+    random.shuffle(texts)
+    print(f"[{PROJECT}] total {len(texts)} real examples from {len(datasets_list)} datasets", flush=True)
+
+    import torch
+    from transformers import (AutoTokenizer, AutoModelForCausalLM,
+        TrainingArguments, Trainer, DataCollatorForLanguageModeling)
+    from peft import LoraConfig, get_peft_model
+    from datasets import Dataset
+    import mlflow
+
+    tok = AutoTokenizer.from_pretrained(BASE)
+    tok.pad_token = tok.eos_token
+    def tokize(b): return tok(b["text"], truncation=True, max_length=512, padding="max_length")
+    dset = Dataset.from_dict({"text": texts}).map(tokize, batched=True, remove_columns=["text"])
+
+    model = AutoModelForCausalLM.from_pretrained(
+        BASE, torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+        device_map="auto")
+    lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, bias="none",
+        task_type="CAUSAL_LM",
+        target_modules=["q_proj","k_proj","v_proj","o_proj"])
+    model = get_peft_model(model, lora)
+    model.print_trainable_parameters()
+
+    outdir = tempfile.mkdtemp()
+    args = TrainingArguments(
+        output_dir=outdir, per_device_train_batch_size=4,
+        gradient_accumulation_steps=2, max_steps=MAXSTEP, learning_rate=2e-4,
+        fp16=torch.cuda.is_available(), logging_steps=10, save_strategy="no",
+        report_to=[])
+    collator = DataCollatorForLanguageModeling(tok, mlm=False)
+    trainer = Trainer(model=model, args=args, train_dataset=dset, data_collator=collator)
+
+    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI"))
+    mlflow.set_experiment(f"lora-realdata-{PROJECT}")
+    with mlflow.start_run(run_name=f"{PROJECT}-realslice"):
+        mlflow.log_params({"project":PROJECT,"dataset":ds_name,"base_model":BASE,
+            "slice":len(texts),"max_steps":MAXSTEP,"lora_r":16})
+        res = trainer.train()
+        final_loss = res.training_loss
+        mlflow.log_metric("final_train_loss", final_loss)
+        for lg in trainer.state.log_history:
+            if "loss" in lg:
+                mlflow.log_metric("train_loss", lg["loss"], step=int(lg.get("step",0)))
+        print(f"[{PROJECT}] final_train_loss={final_loss:.4f}", flush=True)
+
+        # save adapter to GCS
+        model.save_pretrained(outdir)
+        gcs_prefix = f"{PROJECT}/lora-adapter-realdata"
+        up = 0
+        for fn in os.listdir(outdir):
+            fp = os.path.join(outdir, fn)
+            if os.path.isfile(fp):
+                b.blob(f"{gcs_prefix}/{fn}").upload_from_filename(fp); up += 1
+        print(f"[{PROJECT}] uploaded {up} adapter files -> gs://{BUCKET}/{gcs_prefix}/", flush=True)
+        mlflow.log_param("gcs_adapter", f"gs://{BUCKET}/{gcs_prefix}/")
+    print(f"[{PROJECT}] REAL-DATA TRAINING COMPLETE", flush=True)
+  run_real.sh: |
+    #!/usr/bin/env bash
+    set -u
+    mkdir -p /tmp/logs
+    run_wave() {
+      local pids=()
+      for proj in "$@"; do
+        echo "[$(date +%H:%M:%S)] START real $proj"
+        PROJECT="$proj" python /scripts/train_real.py > /tmp/logs/$proj.log 2>&1 &
+        pids+=($!)
+      done
+      for pid in "${pids[@]}"; do wait $pid || true; done
+    }
+    echo "=== REAL WAVE 1: hsm-lcr recurlm ==="; run_wave hsm-lcr recurlm
+    for p in hsm-lcr recurlm; do echo "--- $p ---"; tail -6 /tmp/logs/$p.log; done
+    echo "=== REAL WAVE 2: rls social-moe ==="; run_wave rls social-moe
+    for p in rls social-moe; do echo "--- $p ---"; tail -6 /tmp/logs/$p.log; done
+    echo "=== REAL WAVE 3: bvtot ==="; run_wave bvtot
+    for p in bvtot; do echo "--- $p ---"; tail -6 /tmp/logs/$p.log; done
+    echo "=== ALL REAL-DATA TRAINING COMPLETE ==="
+    for p in hsm-lcr recurlm rls social-moe bvtot; do
+      grep -hE "final_train_loss|uploaded|COMPLETE" /tmp/logs/$p.log | sed "s/^/[$p] /"
+    done
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: realdata-train-all
+  namespace: ml
+  labels: {pipeline: lora-realdata}
+spec:
+  ttlSecondsAfterFinished: 7200
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {track: realdata}
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      - {key: cloud.google.com/gke-spot, operator: Exists, effect: NoSchedule}
+      containers:
+      - name: trainer
+        image: us-central1-docker.pkg.dev/advance-verve-475614-q4/gpu-ml/trainer:20260623-1841
+        command: ["bash", "/scripts/run_real.sh"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True"}
+        resources:
+          requests: {cpu: "2", memory: "7Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "3", memory: "11Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - {name: scripts, mountPath: /scripts}
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+      volumes:
+      - name: scripts
+        configMap: {name: realdata-train-script, defaultMode: 0755}
+      - name: hf-cache
+        persistentVolumeClaim: {claimName: hf-cache-pvc}

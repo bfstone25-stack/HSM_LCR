@@ -1,0 +1,82 @@
+# Packed training: ONE pod owns the single T4 and runs TinyLlama-1.1B LoRA
+# for all 5 projects concurrently in waves of 3 (each ~3-5GB on a 16GB T4).
+# This achieves real parallelism on one GPU (K8s per-pod gpu:1 would serialise).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: packed-train-script
+  namespace: ml
+data:
+  run_packed.sh: |
+    #!/usr/bin/env bash
+    set -u
+    pip install rich -q 2>/dev/null || true
+    mkdir -p /tmp/logs
+    run_wave() {
+      local pids=()
+      for proj in "$@"; do
+        echo "[$(date +%H:%M:%S)] START $proj"
+        python /app/train_lora.py --project "$proj" --epochs 3 \
+          > /tmp/logs/$proj.log 2>&1 &
+        pids+=($!)
+      done
+      local fail=0
+      for pid in "${pids[@]}"; do
+        wait $pid || fail=1
+      done
+      return $fail
+    }
+    echo "=== WAVE 1: hsm-lcr recurlm ==="
+    run_wave hsm-lcr recurlm
+    echo "=== WAVE 1 done. tails: ==="
+    for p in hsm-lcr recurlm; do echo "--- $p ---"; tail -8 /tmp/logs/$p.log; done
+    echo "=== WAVE 2: rls social-moe ==="
+    run_wave rls social-moe
+    echo "=== WAVE 2 done. tails: ==="
+    for p in rls social-moe; do echo "--- $p ---"; tail -8 /tmp/logs/$p.log; done
+    echo "=== WAVE 3: bvtot ==="
+    run_wave bvtot
+    echo "=== WAVE 3 done. tails: ==="
+    for p in bvtot; do echo "--- $p ---"; tail -8 /tmp/logs/$p.log; done
+    echo "=== ALL TRAINING COMPLETE ==="
+    for p in hsm-lcr recurlm rls social-moe bvtot; do
+      grep -hE "GCS adapter|final_eval|train_loss|Registered" /tmp/logs/$p.log | tail -3 | sed "s/^/[$p] /"
+    done
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: packed-train-all
+  namespace: ml
+  labels: {pipeline: lora-finetune, track: packed}
+spec:
+  ttlSecondsAfterFinished: 7200
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      - {key: cloud.google.com/gke-spot, operator: Exists, effect: NoSchedule}
+      containers:
+      - name: trainer
+        image: us-central1-docker.pkg.dev/advance-verve-475614-q4/gpu-ml/trainer:20260623-1841
+        command: ["bash", "/scripts/run_packed.sh"]
+        env:
+        - {name: MLFLOW_TRACKING_URI, value: "http://mlflow.infra.svc.cluster.local:5000"}
+        - {name: GCS_BUCKET, value: "blaze-ml-models"}
+        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True"}
+        resources:
+          requests: {cpu: "2", memory: "7Gi", nvidia.com/gpu: "1"}
+          limits:   {cpu: "3", memory: "11Gi", nvidia.com/gpu: "1"}
+        volumeMounts:
+        - {name: scripts, mountPath: /scripts}
+        - {name: hf-cache, mountPath: /root/.cache/huggingface}
+      volumes:
+      - name: scripts
+        configMap: {name: packed-train-script, defaultMode: 0755}
+      - name: hf-cache
+        persistentVolumeClaim: {claimName: hf-cache-pvc}

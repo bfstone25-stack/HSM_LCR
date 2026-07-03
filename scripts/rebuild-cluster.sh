@@ -108,8 +108,11 @@ kubectl exec -n infra deploy/postgres -- psql -U admin -d mlflow -c \
 echo "  ✓ Infra服务部署完成"
 
 # ── 6. 应用Airflow DAG ────────────────────────────────────────────────────────
-echo "[6/8] 部署Airflow DAG ConfigMap..."
+echo "[6/8] 部署Airflow DAG ConfigMaps..."
 kubectl apply -f k8s/infra/airflow-training-dag.yaml -n infra
+# 持久化: general_mlops_pipeline (总编排DAG) + 5个项目daily DAG
+# 由 shared-infra 的 initContainer 从 /project-dags 拷入 dags 目录，扛住pod重启
+kubectl apply -f k8s/infra/airflow-project-dags.yaml -n infra
 
 # 等待Airflow就绪再加载DAG
 kubectl wait deployment/airflow -n infra --for=condition=available --timeout=180s || true
