@@ -31,7 +31,7 @@
       "Skill(update-config:*)",
       "Bash(ssh pop-os 'export PATH=$PATH:$HOME/google-cloud-sdk/bin *)"
     ],
-    "defaultMode": "auto",
+    "defaultMode": "dontAsk",
     "additionalDirectories": [
       "/Users/blazefrankstone/Library/Caches/Homebrew/downloads",
       "/Users/blazefrankstone/Projects/RLS",
