@@ -58,12 +58,11 @@ services:
                --backend-store-uri postgresql://admin:password@postgres:5432/mlflow
                --default-artifact-root /mlflow/artifacts
                --host 0.0.0.0 --port 5000 &
-             until python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:5000/health\",timeout=2)' 2>/dev/null; do sleep 2; done &&
-             while true; do python3 /tmp/tcp_forward.py; echo 'tcp_forward exited, restarting'; sleep 2; done &
+             sleep 8 &&
+             python3 /tmp/tcp_forward.py &
              wait"
     volumes:
       - mlflow_artifacts:/mlflow/artifacts
-      - ./scripts/tcp_forward.py:/tmp/tcp_forward.py:ro
     ports:
       - "127.0.0.1:5001:5000"
       - "5010:5001"
