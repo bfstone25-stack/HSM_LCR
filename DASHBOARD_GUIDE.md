@@ -43,7 +43,22 @@ python3 rls/retrieval/pubmed_incremental.py --db ~/data/pubmed_fts.db \
 > 隧道自愈守护 `~/.dashboards/minikube-tunnels.sh` 已启，断线自动重连。
 
 ### 登录信息（你要求：尽量免登录，必须的才列）
-**8 个免登录**（直接看）: Grafana `:3000`、MLflow `:5010`、Prometheus `:9090`、Jaeger `:16686`、Neo4j `:7474`(AUTH=none)、Jenkins `:8090`、Portainer 用免登录替代见下、Milvus `:9091`(gRPC无UI)
+**8 个免登录**（直接看）: Grafana `:3000`、MLflow `:5010`、Prometheus `:19090`、Jaeger `:16686`、Neo4j `:7474`(AUTH=none)、Jenkins `:8090`、Portainer 用免登录替代见下、Milvus `:9091`(gRPC无UI)
+
+
+### 各盘数据实况（诚实标注）
+| Dashboard | 数据状态 |
+|---|---|
+| MLflow | ✅ 22实验/94 run 全在 —— 实证核心 |
+| Langfuse | ✅ 2320 traces —— 推理过程链路核心 |
+| Grafana | ✅ 已恢复(时间窗已锁定实验期 07-04~07-07,打开即见曲线) |
+| Prometheus | ✅ 61个指标已恢复(注意本地端口改为 **19090**,9090被Clash占用);查历史请把时间调到 07-05~07-06 |
+| Jenkins | ✅ 5 job 全绿(在pop-os minikube :30809,Mac的:8090是本地minikube的jenkins) |
+| Airflow | ✅ DAG定义在;历史run记录在postgres |
+| Neo4j | ⚪ 空——GKE上EvoKG本来就未建(REPORT局限#2,论文future work),非丢失 |
+| Jaeger | ⚪ 空——GKE的jaeger是内存型没备份;trace证据全在Langfuse |
+| MinIO | ⚪ 近空——模型权重artifact未备份(太大);LoRA adapter在GCS gs://blaze-ml-models |
+| Portainer/Milvus | 运维辅助,无实验数据 |
 
 **3 个必须登录**（无法免密的，账密如下）:
 | Dashboard | 用户名 | 密码 | 说明 |
